@@ -3,23 +3,31 @@ name: Release
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing version tag to build and publish
+        required: true
 
 permissions:
   contents: write
 
 env:
   CGO_ENABLED: "0"
+  RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
 
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: refs/tags/${{ env.RELEASE_TAG }}
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
       - name: Check the version
-        run: test "$GITHUB_REF_NAME" = "v$(jq -r .version mygo.json)"
+        run: test "$RELEASE_TAG" = "v$(jq -r .version mygo.json)"
       - name: Prepare installer tools
         run: |
           sudo apt-get update
@@ -32,22 +40,22 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          awk -v heading="## ${GITHUB_REF_NAME#v}" '
+          awk -v heading="## ${RELEASE_TAG#v}" '
             /^## / { inside = ($0 == heading); next }
             inside
           ' CHANGELOG.md | sed '/./,$!d' > "$RUNNER_TEMP/notes.md"
           test -s "$RUNNER_TEMP/notes.md"
-          if ! gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+          if ! gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
             flags=()
-            if [[ $GITHUB_REF_NAME == *-alpha.* ]]; then
+            if [[ $RELEASE_TAG == *-alpha.* ]]; then
               flags=(--prerelease --latest=false)
               printf '\nmacOS 提供 DMG 和包含 .app 的 ZIP，由 Ubuntu 交叉构建。此 Alpha 的 macOS 产物未公证。\n' >> "$RUNNER_TEMP/notes.md"
             fi
-            gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
-              --draft --verify-tag --title "$GITHUB_REF_NAME" --notes-file "$RUNNER_TEMP/notes.md" "${flags[@]}"
+            gh release create "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
+              --draft --verify-tag --title "$RELEASE_TAG" --notes-file "$RUNNER_TEMP/notes.md" "${flags[@]}"
           fi
       - name: Publish Alpha
-        if: contains(github.ref_name, '-alpha.')
+        if: contains(env.RELEASE_TAG, '-alpha.')
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -56,21 +64,21 @@ jobs:
           bash scripts/build-alpha.sh "$RUNNER_TEMP/alpha-assets"
           cd "$RUNNER_TEMP/alpha-assets"
           sha256sum -c SHA256SUMS
-          test "$(gh release view "$GITHUB_REF_NAME" -R "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)" = true
-          gh release upload "$GITHUB_REF_NAME" -R "$GITHUB_REPOSITORY" --clobber \
+          test "$(gh release view "$RELEASE_TAG" -R "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)" = true
+          gh release upload "$RELEASE_TAG" -R "$GITHUB_REPOSITORY" --clobber \
             ./*.zip ./*.dmg ./*.deb ./*.exe ./*.tar.gz SHA256SUMS
-          gh release edit "$GITHUB_REF_NAME" -R "$GITHUB_REPOSITORY" --draft=false --prerelease --latest=false
+          gh release edit "$RELEASE_TAG" -R "$GITHUB_REPOSITORY" --draft=false --prerelease --latest=false
       - name: Publish stable release
-        if: ${{ !contains(github.ref_name, '-alpha.') }}
+        if: ${{ !contains(env.RELEASE_TAG, '-alpha.') }}
         env:
           GH_TOKEN: ${{ github.token }}
           MYGO_UPDATER_PRIVATE_KEY: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY }}
         run: |
-          test "$(gh release view "$GITHUB_REF_NAME" -R "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)" = true
+          test "$(gh release view "$RELEASE_TAG" -R "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)" = true
           build="$RUNNER_TEMP/stable-build"
           go tool mygo build -sign - -skip-dmg -skip-notarize -o "$build" -upload \
             -platform "darwin/amd64,darwin/arm64,windows/amd64,windows/arm64,linux/amd64,linux/arm64"
-          version=${GITHUB_REF_NAME#v}
+          version=${RELEASE_TAG#v}
           slug=$(jq -er .slug mygo.json)
           dmgs=()
           for arch in amd64 arm64; do
@@ -78,8 +86,8 @@ jobs:
             bash scripts/build-dmg.sh "$build/darwin-$arch/"*.app "$dmg"
             dmgs+=("$dmg")
           done
-          bash scripts/add-installers-to-release.sh "$GITHUB_REF_NAME" "${dmgs[@]}"
-          assets=$(gh release view "$GITHUB_REF_NAME" -R "$GITHUB_REPOSITORY" \
+          bash scripts/add-installers-to-release.sh "$RELEASE_TAG" "${dmgs[@]}"
+          assets=$(gh release view "$RELEASE_TAG" -R "$GITHUB_REPOSITORY" \
             --json assets --jq '.assets[] | select(.size > 0) | .name')
           require_asset() {
             if ! grep -Fxq -- "$1" <<< "$assets"; then
@@ -97,4 +105,4 @@ jobs:
               require_asset "update-$os-$arch.json"
             done
           done
-          gh release edit "$GITHUB_REF_NAME" -R "$GITHUB_REPOSITORY" --draft=false --prerelease=false --latest
+          gh release edit "$RELEASE_TAG" -R "$GITHUB_REPOSITORY" --draft=false --prerelease=false --latest
