@@ -72,6 +72,85 @@ func TestRendererPositionAndRemotePause(t *testing.T) {
 	}
 }
 
+// A renderer can stop or jump back to the beginning on the same URI when it reaches the end.
+func TestRendererCompletion(t *testing.T) {
+	for _, tc := range []struct {
+		name, lastPosition, finalState string
+		transition, wantEnd            bool
+	}{
+		{"stops after transition", "00:00:13", "STOPPED", true, true},
+		{"clears media after transition", "00:00:13", "NO_MEDIA_PRESENT", true, true},
+		{"loops without reporting a stop", "00:00:13", "PLAYING", false, true},
+		{"rewinds mid song", "00:00:06", "PLAYING", false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var mu sync.Mutex
+			state, position := "PLAYING", "00:00:00"
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
+				defer mu.Unlock()
+				switch a := r.Header.Get("SOAPAction"); {
+				case strings.Contains(a, "#GetTransportInfo"):
+					fmt.Fprintf(w, "<Envelope><Body><GetTransportInfoResponse><CurrentTransportState>%s</CurrentTransportState></GetTransportInfoResponse></Body></Envelope>", state)
+				case strings.Contains(a, "#GetPositionInfo"):
+					fmt.Fprintf(w, "<Envelope><Body><GetPositionInfoResponse><RelTime>%s</RelTime><TrackDuration>00:00:14</TrackDuration></GetPositionInfoResponse></Body></Envelope>", position)
+				}
+			}))
+			defer srv.Close()
+			c, err := NewController(nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer c.Close()
+			d := &Device{ID: "renderer", URL: srv.URL, avCtrl: srv.URL, av: avtransport.NewClient(srv.URL, "")}
+			c.AddDevice(d)
+			if err := c.SelectDevice(d.ID); err != nil {
+				t.Fatal(err)
+			}
+			ends := 0
+			c.OnEnd(func() { ends++ })
+			if err := c.PlayTrack(t.Context(), TrackMeta{ID: "sample", Format: "mp3", LocalFile: "../testdata/seek.mp3"}, 0); err != nil {
+				t.Fatal(err)
+			}
+			c.mu.Lock()
+			s := c.session
+			c.cancelPoll()
+			c.cancelPoll = nil
+			c.mu.Unlock()
+			sample := func(next, pos string) CastStatus {
+				mu.Lock()
+				state, position = next, pos
+				mu.Unlock()
+				c.remoteMu.Lock()
+				c.sample(t.Context(), s)
+				c.remoteMu.Unlock()
+				return c.CastStatus()
+			}
+			sample("PLAYING", "00:00:00")
+			if got := sample("PLAYING", tc.lastPosition); !got.Playing {
+				t.Fatalf("fixture never confirmed playback: %+v", got)
+			}
+			if tc.transition {
+				sample("TRANSITIONING", "00:00:00")
+			}
+			got := sample(tc.finalState, "00:00:00")
+			if !tc.wantEnd {
+				if got.Ended || !got.Playing || got.Position != 0 || ends != 0 {
+					t.Fatalf("rewinding interrupted playback: %+v, callbacks=%d", got, ends)
+				}
+				return
+			}
+			if !got.Ended || got.Playing || got.Loading || got.Want || ends != 1 {
+				t.Fatalf("renderer did not notify the queue to advance: %+v, callbacks=%d", got, ends)
+			}
+			sample(tc.finalState, "00:00:00")
+			if ends != 1 {
+				t.Fatalf("duplicate completion callbacks: %d", ends)
+			}
+		})
+	}
+}
+
 // A position reply from a revoked track cannot affect a newer cast.
 func TestStaleRendererPosition(t *testing.T) {
 	arrived, release := make(chan struct{}), make(chan struct{})

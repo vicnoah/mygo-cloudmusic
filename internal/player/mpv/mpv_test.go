@@ -20,7 +20,7 @@ func TestMPVLoadsAtRequestedPosition(t *testing.T) {
 	}
 	defer engine.Close()
 	restarted := make(chan struct{}, 1)
-	engine.OnPlaybackRestart(func() {
+	engine.OnPlaybackRestart(func(int64) {
 		select {
 		case restarted <- struct{}{}:
 		default:

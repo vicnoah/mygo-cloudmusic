@@ -10,7 +10,7 @@ mkdir -p "$output"
 build=$(mktemp -d "$output/.build.XXXXXX")
 trap 'rm -rf -- "$build"' EXIT
 
-GOWORK=off go tool mygo build -sign - -skip-dmg -skip-notarize -o "$build" \
+GOWORK=off bash scripts/with-patched-mygo.sh go tool mygo build -sign - -skip-dmg -skip-notarize -o "$build" \
   -platform "darwin/amd64,darwin/arm64,windows/amd64,windows/arm64,linux/amd64,linux/arm64"
 
 assets=()

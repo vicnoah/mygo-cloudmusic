@@ -6,3 +6,8 @@ mygo_windows_*.syso
 /node_modules/
 .DS_Store
 __pycache__/
+
+# Local multi-repo development and temporary build workspaces.
+/go.work
+/go.work.sum
+/.mygo-patched.*.work*

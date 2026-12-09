@@ -384,6 +384,11 @@ func (inst *Instance) CommandString(cmd string) int {
 
 // WaitEvent blocks for up to timeout seconds waiting for an MPV event.
 func (inst *Instance) WaitEvent(timeout float64) (eventID uint32, errCode int32, endReason EndFileReason) {
+	eventID, errCode, endReason, _ = inst.waitEvent(timeout)
+	return
+}
+
+func (inst *Instance) waitEvent(timeout float64) (eventID uint32, errCode int32, endReason EndFileReason, entryID int64) {
 	inst.eventMu.Lock()
 	defer inst.eventMu.Unlock()
 	inst.mu.Lock()
@@ -391,22 +396,25 @@ func (inst *Instance) WaitEvent(timeout float64) (eventID uint32, errCode int32,
 	inst.mu.Unlock()
 
 	if h == 0 {
-		return EventShutdown, 0, 0
+		return EventShutdown, 0, 0, 0
 	}
 
 	ev := mpvLib.waitEvent(h, timeout)
 	if ev == nil {
-		return EventNone, 0, 0
+		return EventNone, 0, 0, 0
 	}
 	if ev.EventID == EventLogMessage && ev.Data != nil {
 		msg := (*cLogMessage)(ev.Data)
 		fmt.Printf("[mpv-log][%s] %s: %s", goStr(msg.Level), goStr(msg.Prefix), goStr(msg.Text))
 	}
+	if ev.EventID == EventStartFile && ev.Data != nil {
+		return ev.EventID, ev.Error, 0, *(*int64)(ev.Data)
+	}
 	if ev.EventID == EventEndFile && ev.Data != nil {
 		ef := (*cEventEndFile)(ev.Data)
-		return ev.EventID, ev.Error, EndFileReason(ef.Reason)
+		return ev.EventID, ef.Error, EndFileReason(ef.Reason), ef.PlaylistEntryID
 	}
-	return ev.EventID, ev.Error, 0
+	return ev.EventID, ev.Error, 0, 0
 }
 
 func cStr(s string) []byte {

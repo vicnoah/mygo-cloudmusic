@@ -2,10 +2,16 @@
 set -euo pipefail
 
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+export CGO_ENABLED=0
+
+if [[ ${1:-} != --patched ]]; then
+    out=$(realpath -m -- "${1:-$root/build/mygo-1-native/windows-cover-fix}")
+    exec bash "$root/scripts/with-patched-mygo.sh" bash "$root/scripts/build-mygo-beta-windows.sh" --patched "$out"
+fi
+shift
 out="${1:-$root/build/mygo-1-native/windows-cover-fix}"
 mkdir -p "$out/plugins"
 out=$(cd -- "$out" && pwd)
-export GOWORK="$root/go.work" CGO_ENABLED=0
 
 plugins=(netease qqmusic songloft subsonic)
 for plugin in "${plugins[@]}"; do

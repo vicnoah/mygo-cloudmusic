@@ -1,0 +1,257 @@
+diff --git a/internal/gpu/d3d11/d3d11.go b/internal/gpu/d3d11/d3d11.go
+index 8563b85..056662f 100644
+--- a/internal/gpu/d3d11/d3d11.go
++++ b/internal/gpu/d3d11/d3d11.go
+@@ -342,6 +342,7 @@ type Renderer struct {
+ 	pending      bool
+ 	refreshing   bool
+ 	post         func(func())
++	idleImages   idleImageMaintenance
+ 	presentLater func()
+ 	// refreshedLater posts refreshed (awaitDisplay), once refresher, whose
+ 	// thread runs awaitLater, waited for the display's refresh.
+@@ -840,6 +841,7 @@ const releaseWait = 2 * time.Second
+ 
+ // Release frees the renderer's GPU objects.
+ func (r *Renderer) Release() {
++	r.stopIdleImages()
+ 	// The thread waiting for the display ends once its wait does.
+ 	r.refresher.stop()
+ 	if ended := r.asideEnded; ended != nil {
+@@ -985,6 +987,7 @@ func (r *Renderer) imageView(img *scene.Image) uintptr {
+ 		}
+ 		t.ver = img.Version()
+ 		r.images[img.ID()] = t
++		r.noteImageUpload()
+ 		img.Uploaded()
+ 	} else if t.w != img.W || t.h != img.H {
+ 		if pix := img.Pixels(); pix != nil {
+@@ -1038,6 +1041,7 @@ func (r *Renderer) Render(s *scene.Scene) error {
+ 		return nil
+ 	}
+ 	r.afterAside, r.asideDone = r.asideDone, ""
++	r.dev.lastTextureDraw = time.Now()
+ 	resized := r.swapChain != 0 && (s.Width != r.w || s.Height != r.h)
+ 	drawn, err := r.drawFrame(s)
+ 	r.recovering = r.uncapped && !r.resizing && r.gaveUp
+@@ -2067,24 +2071,6 @@ func (r *Renderer) FrameInfo() string {
+ // multiples, and never sweep.
+ const sweepEvery = 120
+ 
+-// TrimIdleImages releases textures of collected images once the window
+-// stops drawing. It runs on the UI thread, like Render and Release.
+-func (r *Renderer) TrimIdleImages() {
+-	removed := false
+-	for id, t := range r.images {
+-		if t.chroma == nil && t.source.Value() == nil {
+-			freeTexture(t)
+-			delete(r.images, id)
+-			removed = true
+-		}
+-	}
+-	if removed {
+-		// Direct3D can defer destruction until more work is submitted.
+-		// An idle window may not submit another frame.
+-		ctxCall(r.ctx, ctxFlush)
+-	}
+-}
+-
+ // sweep frees the textures of images no frame drew for a while, and
+ // those of canvases gone, or transient and not drawn this frame.
+ func (r *Renderer) sweep() {
+diff --git a/internal/gpu/d3d11/idle_images.go b/internal/gpu/d3d11/idle_images.go
+new file mode 100644
+index 0000000..96488a2
+--- /dev/null
++++ b/internal/gpu/d3d11/idle_images.go
+@@ -0,0 +1,150 @@
++//go:build windows
++
++package d3d11
++
++import (
++	"time"
++	"unsafe"
++	"weak"
++
++	"github.com/egoist/mygo/internal/scene"
++)
++
++const (
++	idleImageDelay      = 1500 * time.Millisecond
++	idleImageBatchBytes = 8 << 20
++	idleImagePause      = 80 * time.Millisecond
++	driverTrimBytes     = 32 << 20
++	driverTrimIdle      = 4 * time.Second
++	driverTrimCooldown  = 12 * time.Second
++	driverFrameIdle     = 150 * time.Millisecond
++	idleInputDelay      = 350 * time.Millisecond
++)
++
++type idleImageMaintenance struct {
++	timer      *time.Timer
++	lastUpload time.Time
++	frame      uint64
++	retry      bool
++}
++
++func (r *Renderer) noteImageUpload() {
++	m := &r.idleImages
++	if r.post == nil || (!m.lastUpload.IsZero() && m.frame == r.frame) {
++		return
++	}
++	m.frame, m.lastUpload = r.frame, time.Now()
++	r.dev.lastTextureUpload = m.lastUpload
++	m.retry = true
++	if m.timer == nil {
++		r.scheduleIdleImages(idleImageDelay)
++	}
++}
++
++// NoteTextureInteraction postpones maintenance during input, including
++// scrolling over textures that already exist and do not need an upload.
++func (r *Renderer) NoteTextureInteraction() {
++	r.dev.lastTextureInput = time.Now()
++}
++
++// Like the display callback, the timer posts to the thread owning the renderer.
++func (r *Renderer) scheduleIdleImages(delay time.Duration) {
++	post := r.post
++	r.idleImages.timer = time.AfterFunc(delay, func() { post(r.maintainIdleImages) })
++}
++
++func (r *Renderer) stopIdleImages() {
++	if t := r.idleImages.timer; t != nil {
++		t.Stop()
++	}
++	r.idleImages = idleImageMaintenance{}
++}
++
++func (r *Renderer) maintainIdleImages() {
++	m := &r.idleImages
++	if m.timer == nil {
++		return // a callback posted before Release
++	}
++	m.timer = nil
++	if delay := max(
++		time.Until(m.lastUpload.Add(idleImageDelay)),
++		time.Until(r.dev.lastTextureInput.Add(idleInputDelay)),
++	); delay > 0 {
++		r.scheduleIdleImages(delay)
++		return
++	}
++	if r.aside != "" || r.resizing || (r.pending && time.Since(r.dev.lastTextureDraw) < driverFrameIdle) {
++		r.scheduleIdleImages(idleImagePause)
++		return
++	}
++	released, more := r.trimIdleImageBatch(idleImageBatchBytes)
++	r.dev.releasedTextureBytes += released
++	if more {
++		r.scheduleIdleImages(idleImagePause)
++		return
++	}
++	if delay := r.trimDriverWhenIdle(); delay > 0 {
++		r.scheduleIdleImages(delay)
++		return
++	}
++	if m.retry {
++		// The first check can run before the collector sees the old page.
++		m.retry = false
++		r.scheduleIdleImages(4 * idleImageDelay)
++	}
++}
++
++// TrimIdleImages releases uploaded images whose source the collector reclaimed.
++func (r *Renderer) TrimIdleImages() {
++	r.trimIdleImageBatch(1<<63 - 1)
++}
++
++func (r *Renderer) trimIdleImageBatch(limit int64) (released int64, more bool) {
++	for id, t := range r.images {
++		if t.source == (weak.Pointer[scene.Image]{}) || t.source.Value() != nil {
++			continue
++		}
++		if released >= limit {
++			more = true
++			break
++		}
++		released += int64(t.w) * int64(t.h) * 4
++		freeTexture(t)
++		delete(r.images, id)
++	}
++	if released != 0 {
++		// Direct3D can defer destruction until more work is submitted.
++		// An idle window may not submit another frame.
++		ctxCall(r.ctx, ctxFlush)
++	}
++	return released, more
++}
++
++var iidIDXGIDevice3 = guid{0x6007896c, 0x3244, 0x4afd, [8]byte{0xbf, 0x18, 0xa6, 0xd3, 0xbe, 0xda, 0x50, 0x23}}
++
++// DXGI Trim acts on the shared device. Wait for uploads to settle in every
++// window, then leave room between draws for releasing the driver's buffers.
++func (r *Renderer) trimDriverWhenIdle() time.Duration {
++	d := r.dev
++	if d.releasedTextureBytes < driverTrimBytes {
++		return 0
++	}
++	now := time.Now()
++	delay := max(
++		driverTrimIdle-now.Sub(d.lastTextureUpload),
++		driverTrimCooldown-now.Sub(d.lastDriverTrim),
++		driverFrameIdle-now.Sub(d.lastTextureDraw),
++		driverTrimIdle-now.Sub(d.lastTextureInput),
++	)
++	if delay > 0 {
++		return max(delay, time.Second)
++	}
++	d.releasedTextureBytes, d.lastDriverTrim = 0, now
++	var dxgi uintptr
++	if !failed(call(r.device, 0, uintptr(unsafe.Pointer(&iidIDXGIDevice3)), uintptr(unsafe.Pointer(&dxgi)))) {
++		const trim = 17 // IDXGIDevice3::Trim
++		call(dxgi, trim)
++		free(&dxgi)
++	}
++	return 0
++}
+diff --git a/internal/gpu/d3d11/shared.go b/internal/gpu/d3d11/shared.go
+index 3e54e77..8ec9b92 100644
+--- a/internal/gpu/d3d11/shared.go
++++ b/internal/gpu/d3d11/shared.go
+@@ -7,6 +7,7 @@ import (
+ 	"fmt"
+ 	"math"
+ 	"sync"
++	"time"
+ 	"unsafe"
+ 
+ 	"github.com/egoist/mygo/internal/gpu"
+@@ -48,6 +49,10 @@ type sharedDevice struct {
+ 	// refs counts the renderers holding the device.
+ 	refs int
+ 
++	// Texture maintenance is posted to the same thread as window rendering.
++	lastTextureDraw, lastTextureUpload, lastTextureInput, lastDriverTrim time.Time
++	releasedTextureBytes                                                 int64
++
+ 	vs, ps, layout                             uintptr
+ 	blend, holeBlend, overBlend, overHoleBlend uintptr
+ 	raster, samp                               uintptr
+diff --git a/ui/window.go b/ui/window.go
+index 2b5abe5..e5368a5 100644
+--- a/ui/window.go
++++ b/ui/window.go
+@@ -425,6 +425,12 @@ func (h *windowHost) event(ev platform.SurfaceEvent) bool {
+ 	h.mount()
+ 	e := h.e
+ 	switch ev.Kind {
++	case platform.PointerScroll, platform.PointerDown, platform.PointerUp, platform.KeyPressed, platform.SurfaceResize:
++		if r, ok := h.gpu.(interface{ NoteTextureInteraction() }); ok {
++			r.NoteTextureInteraction()
++		}
++	}
++	switch ev.Kind {
+ 	case platform.SurfaceRenew, platform.SurfaceLowMemory:
+ 		if ev.Kind == platform.SurfaceLowMemory && e.touch != nil {
+ 			// What the next frames shape again: phones tell.

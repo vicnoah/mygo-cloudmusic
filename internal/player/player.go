@@ -7,7 +7,6 @@ import (
 	"log"
 	"math"
 	"math/rand/v2"
-	"strings"
 	"sync"
 	"time"
 
@@ -94,12 +93,16 @@ type Player struct {
 	lyrics       []lyrics.Line
 	lyricsLoaded bool
 
-	useMPV      bool
-	mpvCfg      mpv.Config
-	mpvOut      *mpv.Engine
-	dlnaCtrl    *dlna.Controller
-	cast        *castPlayback
-	castWorkers sync.WaitGroup
+	useMPV        bool
+	mpvCfg        mpv.Config
+	mpvOut        *mpv.Engine
+	mpvEntry      int64
+	mpvPrevious   int64
+	mpvRetryEntry int64
+	mpvNext       *mpvPrepared
+	dlnaCtrl      *dlna.Controller
+	cast          *castPlayback
+	castWorkers   sync.WaitGroup
 
 	// rgDB is the replaygain preamp last set on mpvOut, and rgSet whether
 	// one was: changing the volume need not set it again.
@@ -185,7 +188,7 @@ func (p *Player) announce(t *pluginapi.Track, artwork []byte) {
 
 func (p *Player) ended() {
 	if p.repeat == RepeatOne {
-		if p.IsCasting() {
+		if p.IsCasting() || p.mpvOut != nil {
 			p.load(p.at)
 			return
 		}
@@ -247,6 +250,7 @@ func (p *Player) RadioFrom(name string, tracks []pluginapi.Track, feed pluginapi
 	if p.track == nil {
 		return
 	}
+	p.discardMPVNext()
 	p.queue, p.order, p.at = []pluginapi.Track{*p.track}, []int{0}, 0
 	p.queueRevision++
 	p.appendTracks(tracks)
@@ -271,6 +275,7 @@ func (p *Player) EndRadio() {
 	awaiting := p.awaiting
 	p.endRadio()
 	if p.at >= 0 && p.at+1 < len(p.order) {
+		p.discardMPVNext()
 		kept := make([]pluginapi.Track, p.at+1)
 		for i, k := range p.order[:p.at+1] {
 			kept[i] = p.queue[k]
@@ -393,6 +398,7 @@ func (p *Player) ToggleShuffle() {
 	if len(p.order) == 0 {
 		return
 	}
+	p.discardMPVNext()
 	p.queueRevision++
 	cur := p.order[max(p.at, 0)]
 	if p.shuffle {
@@ -407,6 +413,7 @@ func (p *Player) ToggleShuffle() {
 }
 
 func (p *Player) CycleRepeat() {
+	p.discardMPVNext()
 	p.repeat = (p.repeat + 1) % 3
 	p.notifyChanged()
 }
@@ -614,10 +621,24 @@ func (p *Player) UsingMPV() bool {
 
 // SetMPVConfig updates the configuration for MPV playback.
 func (p *Player) SetMPVConfig(cfg mpv.Config) {
+	gaplessChanged := p.mpvCfg.Gapless != cfg.Gapless
+	gainChanged := p.mpvCfg.ReplayGain != cfg.ReplayGain
+	if gaplessChanged || gainChanged {
+		p.discardMPVNext()
+	}
 	p.mpvCfg = cfg
 	if p.mpvOut != nil {
 		p.mpvOut.SetEqualizer(cfg.EqualizerPreamp, cfg.EqualizerBands, cfg.EqualizerEnabled, cfg.EqualizerType)
 		p.mpvOut.SetAudioDevice(cfg.AudioDevice)
+		if gaplessChanged {
+			p.mpvOut.SetGapless(cfg.Gapless)
+		}
+		if gainChanged {
+			p.applyGain()
+		}
+		if gaplessChanged || gainChanged {
+			p.prefetchNextMPV()
+		}
 	}
 }
 
@@ -790,7 +811,11 @@ func (p *Player) SetVolume(v float64) {
 }
 
 // RefreshAudioPreferences applies a plugin's changed settings to the current song.
-func (p *Player) RefreshAudioPreferences() { p.applyGain() }
+func (p *Player) RefreshAudioPreferences() {
+	p.discardMPVNext()
+	p.applyGain()
+	p.prefetchNextMPV()
+}
 
 // applyGain sets the volume of what plays: the listener's, which the ear
 // hears in powers, and the track's gain, if normalizing.
@@ -803,22 +828,8 @@ func (p *Player) applyGain() {
 	}
 	p.fade.setGain(g)
 	if p.mpvOut != nil {
-		db := 0.0
-		if normalize && p.info != nil && p.info.Gain != 0 {
-			db = p.info.Gain + normPreamp
-		}
-		// Setting replaygain is not free, and a volume change keeps it:
-		// set it only when the track or the normalization changed it.
-		mode := prefs.ReplayGainMode
-		if mode == "" {
-			mode = p.mpvCfg.ReplayGain
-		}
-		if mode == "" {
-			mode = "no"
-		}
-		if db != 0 && mode == "no" {
-			mode = "track"
-		}
+		mode, db := mpvReplayGain(p.mpvCfg.ReplayGain, prefs, p.info)
+		// Avoid repeating expensive native property updates on volume changes.
 		if !p.rgSet || p.rgDB != db || p.rgMode != mode {
 			p.mpvOut.SetReplayGain(mode, db)
 			p.rgDB, p.rgMode, p.rgSet = db, mode, true
@@ -931,6 +942,11 @@ func waitForSegmentRelease(ctx context.Context, segments pluginapi.SegmentedSour
 }
 
 func (p *Player) stop(fade bool) {
+	if p.mpvNext != nil {
+		p.mpvNext.cancel()
+		p.mpvNext = nil
+	}
+	p.mpvEntry, p.mpvPrevious, p.mpvRetryEntry = 0, 0, 0
 	if p.cast != nil {
 		p.dlnaCtrl.Stop()
 		if p.cast.release != nil {
@@ -974,58 +990,10 @@ func (p *Player) loadSkipping(at, skipped int, play bool, from time.Duration) {
 // loadTrack can keep the start report when reloading the current track.
 func (p *Player) loadTrack(at, skipped int, play bool, from time.Duration, started bool) {
 	p.stop(true)
-	p.gen++
-	gen := p.gen
 	ctx, cancel := context.WithCancel(context.Background())
-	p.loadContext, p.cancelLoad = ctx, cancel
-	p.at = at
 	t := p.queue[p.order[at]]
-	p.track = &t
-	p.loading, p.playing, p.started, p.err = true, play, started, ""
-	p.awaiting, p.feedRetry = false, false
-	p.lyrics, p.lyricsLoaded = nil, false
-	p.pending = from
-	p.announce(&t, nil)
-	p.notifyChanged()
-	p.refill()
-
-	if p.IsCasting() {
-		p.cast = &castPlayback{id: p.castTrackID(&t, gen, at)}
-	}
-
-	go func() {
-		cover, err := p.resolveArtwork(ctx, &t)
-		if err != nil {
-			cover = nil
-		}
-		if err == nil {
-			p.post(func() {
-				if gen == p.gen && ctx.Err() == nil {
-					p.announce(&t, cover)
-					if p.cast != nil {
-						p.cast.cover = cover
-						p.dlnaCtrl.UpdateCover(p.cast.id, cover)
-					}
-					p.notifyChanged()
-				}
-			})
-		}
-	}()
-
-	go func() {
-		lrc, trans, yrc, err := p.resolveLyrics(ctx, &t)
-		var lines []lyrics.Line
-		if err == nil {
-			lines = lyrics.Build(lrc, trans, yrc)
-		}
-		p.post(func() {
-			if gen == p.gen && ctx.Err() == nil {
-				p.lyrics = lines
-				p.lyricsLoaded = true
-				p.notifyChanged()
-			}
-		})
-	}()
+	p.beginTrack(at, &t, ctx, cancel, play, from, started, nil)
+	gen := p.gen
 	level := p.playbackPreferences(&t).Quality
 	if p.cast != nil {
 		p.loading = false
@@ -1103,33 +1071,11 @@ func (p *Player) loadTrack(at, skipped int, play bool, from time.Duration, start
 				}
 
 				if playURL != "" {
-					engine.OnPlaybackRestart(func() {
-						p.post(func() {
-							if gen == p.gen && ctx.Err() == nil && p.mpvOut == engine {
-								p.sync()
-							}
-						})
-					})
-					decoderErr = engine.Play(playURL, nil, p.pending)
+					p.bindMPVEvents(engine)
+					p.mpvEntry, decoderErr = engine.PlayEntry(playURL, nil, p.pending, mpvBufferOptions(media.location()))
 					if decoderErr == nil {
-						p.fade.attach(mpvVolumeOutput{p: p, e: p.mpvOut}, fadeLevel)
+						p.fade.attach(mpvVolumeOutput{p: p, e: engine}, fadeLevel)
 						p.applyGain()
-						p.mpvOut.OnEnd(func() {
-							p.post(func() {
-								if gen == p.gen {
-									p.ended()
-								}
-							})
-						})
-						p.mpvOut.OnError(func(msg string) {
-							p.post(func() {
-								if gen == p.gen {
-									p.err = msg
-									p.playing = false
-									p.sync()
-								}
-							})
-						})
 						p.pending = 0
 						if p.playing {
 							p.mpvOut.Resume()
@@ -1142,7 +1088,7 @@ func (p *Player) loadTrack(at, skipped int, play bool, from time.Duration, start
 							s.Close()
 						}
 						p.sync()
-						p.prefetchNextMPV(at, gen)
+						p.prefetchNextMPV()
 						return
 					}
 				}
@@ -1183,59 +1129,57 @@ func (p *Player) loadTrack(at, skipped int, play bool, from time.Duration, start
 	}()
 }
 
-// mpvURL keeps authenticated streams available for this load and its prefetch.
-func (p *Player) mpvURL(ctx context.Context, t *pluginapi.Track, media playbackSource) string {
-	playURL := media.location()
-	if p.dlnaCtrl == nil || p.dlnaCtrl.Proxy() == nil ||
-		(!strings.HasPrefix(playURL, "http://") && !strings.HasPrefix(playURL, "https://")) {
-		return playURL
-	}
-	proxy := p.dlnaCtrl.Proxy()
-	ext := media.info.Type
-	if ext == "" {
-		ext = t.Format
-	}
-	trackID := fmt.Sprintf("mpv-%d-%d", t.ID, time.Now().UnixNano())
-	if ext = strings.TrimPrefix(ext, "."); ext != "" {
-		trackID += "." + ext
-	}
-	proxy.Register(trackID, dlna.StreamSource{
-		RemoteURL:   playURL,
-		Header:      media.info.Header,
-		Renew:       media.info.Renew,
-		ContentType: dlna.FormatToMIME(media.info.Type),
-	})
-	context.AfterFunc(ctx, func() { proxy.Unregister(trackID) })
-	return proxy.LocalURL(trackID)
-}
+// beginTrack starts the host state and metadata for both ordinary loads and
+// native gapless transitions. Native playback may already be ready.
+func (p *Player) beginTrack(at int, t *pluginapi.Track, ctx context.Context, cancel context.CancelFunc, play bool, from time.Duration, started bool, ready *pluginapi.Stream) {
+	p.gen++
+	gen := p.gen
+	p.loadContext, p.cancelLoad = ctx, cancel
+	p.at = at
+	p.track = t
+	p.loading, p.playing, p.started, p.err = ready == nil, play, started, ""
+	p.awaiting, p.feedRetry = false, false
+	p.lyrics, p.lyricsLoaded = nil, false
+	p.pending = from
+	p.info, p.gain = ready, normGain(ready)
+	p.announce(t, nil)
+	p.notifyChanged()
+	p.refill()
 
-// prefetchNextMPV resolves and preloads the next song into MPV's gapless playlist.
-func (p *Player) prefetchNextMPV(at, gen int) {
-	if !p.UsingMPV() || p.repeat == RepeatOne || p.mpvOut == nil {
-		return
+	if p.IsCasting() {
+		p.cast = &castPlayback{id: p.castTrackID(t, gen, at)}
 	}
-	nextAt := at + 1
-	if nextAt >= len(p.order) {
-		if p.repeat == RepeatAll {
-			nextAt = 0
-		} else {
-			return
-		}
-	}
-	if nextAt >= len(p.order) {
-		return
-	}
-	nextTrack := p.queue[p.order[nextAt]]
-	ctx, level := p.loadContext, p.playbackPreferences(&nextTrack).Quality
+
 	go func() {
-		media, ok := p.openNextOutput(ctx, nextTrack, level)
-		if !ok {
-			return
+		cover, err := p.resolveArtwork(ctx, t)
+		if err != nil {
+			cover = nil
 		}
-		playURL := p.mpvURL(ctx, &nextTrack, media)
+		if err == nil {
+			p.post(func() {
+				if gen == p.gen && ctx.Err() == nil {
+					p.announce(t, cover)
+					if p.cast != nil {
+						p.cast.cover = cover
+						p.dlnaCtrl.UpdateCover(p.cast.id, cover)
+					}
+					p.notifyChanged()
+				}
+			})
+		}
+	}()
+
+	go func() {
+		lrc, trans, yrc, err := p.resolveLyrics(ctx, t)
+		var lines []lyrics.Line
+		if err == nil {
+			lines = lyrics.Build(lrc, trans, yrc)
+		}
 		p.post(func() {
-			if gen == p.gen && ctx.Err() == nil && p.mpvOut != nil && !p.mpvOut.Closed() {
-				_ = p.mpvOut.Append(playURL)
+			if gen == p.gen && ctx.Err() == nil {
+				p.lyrics = lines
+				p.lyricsLoaded = true
+				p.notifyChanged()
 			}
 		})
 	}()
@@ -1289,9 +1233,11 @@ func (s playbackSource) location() string {
 func (p *Player) openNextOutput(ctx context.Context, t pluginapi.Track, level string) (playbackSource, bool) {
 	media, err := p.open(ctx, t, level, true)
 	if media.decoded != nil {
+		// A segmented decoder must be opened afresh when its track starts.
 		media.decoded.Close()
+		return playbackSource{}, false
 	}
-	return media, err == nil && ctx.Err() == nil && media.location() != ""
+	return media, err == nil && ctx.Err() == nil && media.info != nil && media.location() != ""
 }
 
 // open opens track t's audio at level: kept in the cache, or else

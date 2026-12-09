@@ -3,6 +3,8 @@ package mpv
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -74,9 +76,8 @@ type Engine struct {
 	cfg    Config
 	closed bool
 
-	onEnd             func()
-	onError           func(string)
-	onPlaybackRestart func()
+	onEndFile         func(int64, EndFileReason)
+	onPlaybackRestart func(int64)
 
 	playing   bool
 	position  time.Duration
@@ -148,11 +149,17 @@ func NewEngine(cfg Config) (*Engine, error) {
 
 // Play loads and starts playing a stream or local file.
 func (e *Engine) Play(sourceURL string, headers map[string]string, startPos time.Duration) error {
+	_, err := e.PlayEntry(sourceURL, headers, startPos, nil)
+	return err
+}
+
+// PlayEntry replaces the playlist and returns the native ID of the loaded file.
+func (e *Engine) PlayEntry(sourceURL string, headers map[string]string, startPos time.Duration, options []string) (int64, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 
 	if e.closed || e.inst == nil {
-		return fmt.Errorf("mpv: engine closed")
+		return 0, fmt.Errorf("mpv: engine closed")
 	}
 
 	// Set HTTP request headers if any
@@ -164,18 +171,12 @@ func (e *Engine) Play(sourceURL string, headers map[string]string, startPos time
 		e.inst.SetProperty("http-header-fields", strings.Join(hList, ", "))
 	}
 
-	args := []string{"loadfile", sourceURL, "replace"}
 	if startPos > 0 {
-		// MPV 0.38 added an index argument before the per-file options.
-		const indexArgumentAPI = 2<<16 | 3
-		if mpvLib.clientAPIVersion() >= indexArgumentAPI {
-			args = append(args, "-1")
-		}
-		args = append(args, fmt.Sprintf("start=%.3f", startPos.Seconds()))
+		options = append(slices.Clone(options), fmt.Sprintf("start=%.3f", startPos.Seconds()))
 	}
-	code := e.inst.Command(args)
+	code := e.loadFile(sourceURL, "replace", options)
 	if code < 0 {
-		return fmt.Errorf("mpv: loadfile failed with error %d", code)
+		return 0, fmt.Errorf("mpv: loadfile failed with error %d", code)
 	}
 
 	e.position = startPos
@@ -183,7 +184,7 @@ func (e *Engine) Play(sourceURL string, headers map[string]string, startPos time
 
 	e.inst.SetProperty("pause", "no")
 	e.playing = true
-	return nil
+	return e.entryID(0), nil
 }
 
 // Pause pauses playback.
@@ -334,28 +335,23 @@ func (e *Engine) applyAudioFiltersLocked() {
 	e.inst.SetProperty("af", strings.Join(filters, ","))
 }
 
-// OnEnd sets the callback to invoke when a track reaches its natural end.
-func (e *Engine) OnEnd(fn func()) {
+// OnEndFile reports native file completion with the playlist entry ID, even
+// when an event for a previous file arrives after a replacement.
+func (e *Engine) OnEndFile(fn func(int64, EndFileReason)) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	e.onEnd = fn
-}
-
-// OnError sets the callback to invoke when an audio loading or decoding failure occurs.
-func (e *Engine) OnError(fn func(string)) {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	e.onError = fn
+	e.onEndFile = fn
 }
 
 // OnPlaybackRestart runs when MPV has loaded audio or settled after a seek.
-func (e *Engine) OnPlaybackRestart(fn func()) {
+func (e *Engine) OnPlaybackRestart(fn func(int64)) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.onPlaybackRestart = fn
 }
 
 func (e *Engine) runEvents() {
+	var activeEntry int64
 	for {
 		e.mu.RLock()
 		inst := e.inst
@@ -366,38 +362,25 @@ func (e *Engine) runEvents() {
 			return
 		}
 
-		evID, _, endReason := inst.WaitEvent(0.2)
-		if evID != EventNone {
-			fmt.Printf("[mpv-event] id=%d reason=%d\n", evID, endReason)
-		}
+		evID, _, endReason, entry := inst.waitEvent(0.2)
 		switch evID {
 		case EventShutdown:
 			return
+		case EventStartFile:
+			activeEntry = entry
 		case EventEndFile:
-			if endReason == EndFileReasonError {
-				e.mu.Lock()
-				e.playing = false
-				onError := e.onError
-				e.mu.Unlock()
-				if onError != nil {
-					onError("音频加载或解码失败")
-				}
-				continue
-			}
-			if endReason == EndFileReasonEOF {
-				e.mu.RLock()
-				onEnd := e.onEnd
-				e.mu.RUnlock()
-				if onEnd != nil {
-					onEnd()
-				}
+			e.mu.RLock()
+			onEndFile := e.onEndFile
+			e.mu.RUnlock()
+			if onEndFile != nil {
+				onEndFile(entry, endReason)
 			}
 		case EventPlaybackRestart:
 			e.mu.RLock()
 			restart := e.onPlaybackRestart
 			e.mu.RUnlock()
 			if restart != nil {
-				restart()
+				restart(activeEntry)
 			}
 		}
 	}
@@ -405,16 +388,75 @@ func (e *Engine) runEvents() {
 
 // Append adds a track to the end of MPV's internal playlist for gapless prefetching.
 func (e *Engine) Append(sourceURL string) error {
+	_, err := e.AppendEntry(sourceURL, nil)
+	return err
+}
+
+// AppendEntry adds one file and returns its stable native playlist ID.
+func (e *Engine) AppendEntry(sourceURL string, options []string) (int64, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if e.closed || e.inst == nil {
-		return fmt.Errorf("mpv: engine closed")
+		return 0, fmt.Errorf("mpv: engine closed")
 	}
-	code := e.inst.Command([]string{"loadfile", sourceURL, "append"})
-	if code < 0 {
-		return fmt.Errorf("mpv: loadfile append failed with code %d", code)
+	index, _ := strconv.Atoi(e.inst.GetProperty("playlist-count"))
+	if code := e.loadFile(sourceURL, "append", options); code < 0 {
+		return 0, fmt.Errorf("mpv: loadfile append failed with code %d", code)
 	}
-	return nil
+	id := e.entryID(index)
+	if id == 0 {
+		e.inst.Command([]string{"playlist-clear"})
+		return 0, fmt.Errorf("mpv: missing appended playlist entry ID")
+	}
+	return id, nil
+}
+
+func (e *Engine) entryID(index int) int64 {
+	id, _ := strconv.ParseInt(e.inst.GetProperty(fmt.Sprintf("playlist/%d/id", index)), 10, 64)
+	return id
+}
+
+func (e *Engine) loadFile(url, action string, options []string) int {
+	args := []string{"loadfile", url, action}
+	if len(options) > 0 {
+		// MPV 0.38 added an index argument before the per-file options.
+		const indexArgumentAPI = 2<<16 | 3
+		if mpvLib.clientAPIVersion() >= indexArgumentAPI {
+			args = append(args, "-1")
+		}
+		args = append(args, strings.Join(options, ","))
+	}
+	return e.inst.Command(args)
+}
+
+// RemoveEntry cancels a queued file without interrupting the current one.
+func (e *Engine) RemoveEntry(id int64) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.inst == nil || id == 0 {
+		return
+	}
+	count, _ := strconv.Atoi(e.inst.GetProperty("playlist-count"))
+	for i := 0; i < count; i++ {
+		if e.entryID(i) == id {
+			e.inst.Command([]string{"playlist-remove", strconv.Itoa(i)})
+			return
+		}
+	}
+}
+
+// SetGapless updates playback when the preference changes on a live engine.
+func (e *Engine) SetGapless(enabled bool) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.cfg.Gapless = enabled
+	if e.inst != nil {
+		value := "no"
+		if enabled {
+			value = "weak"
+		}
+		e.inst.SetProperty("gapless-audio", value)
+	}
 }
 
 // Stop stops playback and clears playlist without destroying the engine.

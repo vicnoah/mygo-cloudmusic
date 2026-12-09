@@ -51,6 +51,11 @@ func (p *Player) Reset() {
 		return
 	}
 	p.stop(true)
+	if engine := p.mpvOut; engine != nil {
+		p.mpvOut = nil
+		p.rgSet = false
+		go engine.Close()
+	}
 	p.gen++
 	p.queueRevision++
 	p.endRadio()

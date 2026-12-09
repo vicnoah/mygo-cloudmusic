@@ -476,6 +476,36 @@ func (c *Controller) sample(ctx context.Context, s *castSession) {
 		}
 	}
 
+	stopped := state == "STOPPED" || state == "NO_MEDIA_PRESENT"
+	endWindow := min(c.duration/4, 2*time.Second)
+	last := c.position
+	if stopped && info.Known {
+		last = max(last, info.Position)
+	}
+	nearEnd := c.duration > 0 && last >= c.duration-endWindow
+	// Some receivers restart the same URI at EOF without reporting a stop.
+	restarted := state == "PLAYING" && info.Known && info.Position <= endWindow && info.Position < c.position
+	if (stopped || restarted) && s.want && s.confirmed && nearEnd && !s.userSeek && !s.seekOnStart {
+		c.position, c.playing = c.duration, false
+		s.loading, s.want, s.ended, s.eof = false, false, true, true
+		if c.cancelPoll != nil {
+			c.cancelPoll()
+			c.cancelPoll = nil
+		}
+		if restarted {
+			// Stop the device's replay even when there is no next song.
+			c.stopDeviceLocked(s.device)
+			s.sent = false
+		}
+		cb := s.onEnd
+		c.mu.Unlock()
+		c.notify()
+		if cb != nil {
+			cb()
+		}
+		return
+	}
+
 	switch state {
 	case "PLAYING":
 		// Some receivers report PLAYING while their decoder is still stuck at zero.
@@ -492,28 +522,11 @@ func (c *Controller) sample(ctx context.Context, s *castSession) {
 		}
 	case "PAUSED_PLAYBACK", "PAUSED_RECORDING", "STOPPED", "NO_MEDIA_PRESENT":
 		if !s.loading || !s.want {
-			prev := c.position
-			if info.Known && (state != "STOPPED" || info.Position > 0) {
+			if info.Known && (!stopped || info.Position > 0) {
 				c.position = info.Position
 			}
 			c.playing, s.loading, s.want = false, false, false
 			s.pauseAt = time.Time{}
-			last := max(prev, c.position)
-			nearEnd := c.duration > 0 && last > 0 && last >= c.duration-min(c.duration/4, 2*time.Second)
-			if state == "STOPPED" && s.confirmed && nearEnd && !s.userSeek {
-				s.ended, s.eof = true, true
-				if c.cancelPoll != nil {
-					c.cancelPoll()
-					c.cancelPoll = nil
-				}
-				cb := s.onEnd
-				c.mu.Unlock()
-				c.notify()
-				if cb != nil {
-					cb()
-				}
-				return
-			}
 		}
 	case "TRANSITIONING":
 		c.playing = false

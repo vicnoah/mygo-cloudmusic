@@ -141,7 +141,8 @@ func (p *Player) loadCast(parent context.Context, track pluginapi.Track, level s
 			meta.ExpectCover = track.Album.PicURL != ""
 			p.dlnaCtrl.OnEnd(func() {
 				p.post(func() {
-					if p.cast == cast && ctx.Err() == nil {
+					// castChanged can release the audio before this callback runs.
+					if p.cast == cast && cast.id == id && parent.Err() == nil {
 						p.ended()
 					}
 				})
