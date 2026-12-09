@@ -70,16 +70,19 @@ func (a *app) windowOptions(id pluginapi.WindowID) mygo.WindowOptions {
 	return options
 }
 
-func (a *app) windowRoot(id pluginapi.WindowID) func(*ui.Context) {
-	return func(c *ui.Context) {
+func (a *app) windowRoot(id pluginapi.WindowID) func() {
+	return func() {
+		if a.platformView == nil {
+			a.platformView = ui.NewSignal(a.platformGeneration)
+		}
 		if id == pluginapi.MainWindow && a.hasPluginManager() {
-			c.OnShortcut(ui.Cmd|ui.Shift, ui.KeyP, a.openPluginManager)
+			ui.Shortcut(ui.Cmd|ui.Shift, ui.KeyP, a.openPluginManager)
 		}
-		if root := a.platformWindows[a.platformID][id].Root; root != nil {
-			// A reused window must not carry widget input into a different
-			// activation just because both roots use the same widget keys.
-			c.Root().Key(a.platformGeneration)
-			root(c)
-		}
+		// Reused windows need fresh widget state for each platform activation.
+		ui.DynamicOn(a.platformView.Get, func(uint64) {
+			if root := a.platformWindows[a.platformID][id].Root; root != nil {
+				root()
+			}
+		})
 	}
 }

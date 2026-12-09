@@ -1,11 +1,20 @@
 package app
 
 import (
+	"github.com/egoist/mygo/ui"
 	"github.com/waygu-music-plugin/sdk/pluginapi"
 	"github.com/waygu-music-plugin/sdk/protocol"
+	"reflect"
 
 	"waygu-music/internal/player/mpv"
 )
+
+func (h platformHost) DesktopSettingsView() pluginapi.DesktopSettings {
+	if h.a.desktopView == nil {
+		h.a.desktopView = ui.NewSignal(h.DesktopSettings())
+	}
+	return h.a.desktopView.Get()
+}
 
 func (h platformHost) DesktopSettings() pluginapi.DesktopSettings {
 	a, s := h.a, &h.a.settings
@@ -130,6 +139,13 @@ func (a *app) applyDesktopPreferences(p pluginapi.DesktopPreferences) error {
 	}
 	a.desktopTasksChanged()
 	return nil
+}
+
+func (h platformHost) DecoderStatusView() pluginapi.DecoderStatus {
+	if h.a.decoderView == nil {
+		h.a.decoderView = ui.NewSignalFunc(h.DecoderStatus(), func(a, b pluginapi.DecoderStatus) bool { return reflect.DeepEqual(a, b) })
+	}
+	return h.a.decoderView.Get()
 }
 
 func (h platformHost) DecoderStatus() pluginapi.DecoderStatus {

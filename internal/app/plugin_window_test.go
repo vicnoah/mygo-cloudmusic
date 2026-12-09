@@ -21,6 +21,7 @@ func TestPluginMainWindowRoot(t *testing.T) {
 	a.settings.path = filepath.Join(dir, "settings.json")
 	a.settings.Platform = "uninstalled"
 	clicks := map[pluginapi.ID]int{}
+	mounts := map[pluginapi.ID]int{}
 	registrations := []pluginapi.ID{"first", "second"}
 	a.platformRegistrations = []pluginapi.Registration{{
 		Info: pluginapi.Info{ID: "incomplete"}, Start: func(pluginapi.Startup) pluginapi.Adapter { return testPluginAdapter{} },
@@ -35,16 +36,17 @@ func TestPluginMainWindowRoot(t *testing.T) {
 						firstScope = ctx
 					}
 				}})
-				start.RegisterWindow(pluginapi.MainWindow, pluginapi.Window{Root: func(c *ui.Context) {
+				start.RegisterWindow(pluginapi.MainWindow, pluginapi.Window{Root: func() {
+					mounts[id]++
 					if toast := start.Host.TakeToast(); toast != "" && id == "second" {
 						t.Errorf("the new root received the previous plugin's toast: %q", toast)
 					}
-					if ui.Button(c.Key("play"), "Play").Clicked() {
+					ui.Button("Play").Key("play").OnClick(func() {
 						clicks[id]++
 						if err := start.Settings.Save(map[string]string{"lastClicked": string(id)}); err != nil {
 							t.Fatal(err)
 						}
-					}
+					})
 				}})
 				return testPluginAdapter{}
 			},
@@ -64,14 +66,22 @@ func TestPluginMainWindowRoot(t *testing.T) {
 	if !ok {
 		t.Fatal("play button disappeared")
 	}
-	x, y := button.X+button.W/2, button.Y+button.H/2
-	tt.Press(x, y)
+	point := ui.Point{X: button.X + button.W/2, Y: button.Y + button.H/2}
+	a.redraw()
+	tt.Frame()
+	if mounts["first"] != 1 {
+		t.Fatalf("a redraw mounted the first root %d times", mounts["first"])
+	}
+	tt.Press(point, 0)
 	tt.Frame()
 	(platformHost{a: a}).Toast("song added to the previous platform")
 	a.setPlatform("second")
 	tt.Frame()
-	tt.Release(x, y)
+	tt.Release(point)
 	tt.Frame()
+	if mounts["second"] != 1 {
+		t.Fatalf("switching mounted the second root %d times", mounts["second"])
+	}
 	if clicks["second"] != 0 {
 		t.Fatal("releasing a press on the first plugin activated the second plugin's button")
 	}

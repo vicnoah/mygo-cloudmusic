@@ -34,7 +34,7 @@ var streamClient = &http.Client{
 // of the cache, which keeps it once it has all come in, and is read from
 // there: the system holds what of it was read lately, rather than the
 // app's memory, as much again as the song. Songs the cache would not keep
-// come into memory.
+// use a temporary file. Only a small song can play without writable storage.
 type download struct {
 	mu     sync.Mutex
 	cond   sync.Cond
@@ -56,34 +56,23 @@ type download struct {
 	closed bool
 }
 
-// startDownload fetches url, of size bytes if known, into part, a file
-// that keep keeps once it has all come in: or into memory, without one.
-func startDownload(url string, size int64, part *os.File, keep func(string, int64) (string, bool)) *download {
-	return startDownloadWith(context.Background(), &pluginapi.Stream{URL: url, Size: size}, part, keep)
+const maxMemoryDownload = 8 << 20
+
+func temporaryDownload() (*os.File, error) {
+	return os.CreateTemp("", "wagyu-audio-*.part")
 }
 
 func startDownloadWith(parent context.Context, stream *pluginapi.Stream, part *os.File, keep func(string, int64) (string, bool)) *download {
 	ctx, cancel := context.WithCancel(parent)
-	size := stream.Size
-	d := &download{size: size, cancel: cancel, users: 2}
+	d := &download{size: stream.Size, cancel: cancel, users: 2}
 	d.cond.L = &d.mu
-	switch {
-	case part != nil:
+	if part != nil {
 		d.file, d.part, d.keep = part, part.Name(), keep
-	case size > 0:
-		d.data = make([]byte, 0, prealloc(size))
 	}
 	source := network.NewMediaSource(stream.URL, stream.Header, stream.Renew, network.BrowserUserAgent)
 	go d.run(ctx, source)
 	return d
 }
-
-// maxPrealloc is the most memory set aside for a song before its bytes
-// come in: the size it is said to be is the API's word, which a song that
-// turns out longer only outgrows.
-const maxPrealloc = 32 << 20
-
-func prealloc(size int64) int64 { return min(size, maxPrealloc) }
 
 // downloaded returns a download that has all of b in already.
 func downloaded(b []byte) *download {
@@ -105,7 +94,9 @@ func (d *download) run(ctx context.Context, source *network.MediaSource) {
 	defer d.cancel()
 	finish := func(err error) {
 		d.mu.Lock()
-		d.done, d.err = true, err
+		if !d.done {
+			d.done, d.err = true, err
+		}
 		d.cond.Broadcast()
 		d.mu.Unlock()
 	}
@@ -119,18 +110,32 @@ func (d *download) run(ctx context.Context, source *network.MediaSource) {
 		finish(errors.New(res.Status))
 		return
 	}
+	var storageErr error
+	if d.file == nil {
+		f, err := temporaryDownload()
+		storageErr = err
+		if f != nil {
+			d.mu.Lock()
+			d.file, d.part = f, f.Name()
+			d.mu.Unlock()
+		}
+	}
 	buf := make([]byte, 64<<10)
 	for {
 		n, err := res.Body.Read(buf)
 		if n > 0 {
-			d.write(buf[:n])
+			if writeErr := d.write(buf[:n], &storageErr); writeErr != nil {
+				finish(writeErr)
+				return
+			}
 		}
 		if err == io.EOF {
 			// Whole if as long as promised: the cache's.
-			if d.part != "" && (d.size <= 0 || d.n == d.size) {
-				d.hand()
+			if d.keep != nil && (d.size <= 0 || d.n == d.size) {
+				finish(d.hand())
+			} else {
+				finish(nil)
 			}
-			finish(nil)
 			return
 		}
 		if err != nil {
@@ -142,52 +147,99 @@ func (d *download) run(ctx context.Context, source *network.MediaSource) {
 
 // write adds b to what is in. Only run writes, so it reads the file and
 // what is in without the lock, which guards them from readers.
-func (d *download) write(b []byte) {
-	if d.file != nil {
-		if _, err := d.file.Write(b); err != nil {
-			d.toMemory()
+func (d *download) write(b []byte, storageErr *error) error {
+	for d.file != nil {
+		_, err := d.file.Write(b)
+		if err == nil {
+			break
+		}
+		*storageErr = err
+		if err := d.recoverStorage(); err != nil {
+			return errors.Join(*storageErr, err)
 		}
 	}
 	d.mu.Lock()
 	if d.file == nil {
+		need := len(d.data) + len(b)
+		if need > maxMemoryDownload {
+			d.mu.Unlock()
+			return errors.Join(errDownloadStorage, *storageErr)
+		}
+		if need > cap(d.data) {
+			data := make([]byte, len(d.data), min(maxMemoryDownload, max(need, 2*cap(d.data))))
+			copy(data, d.data)
+			d.data = data
+		}
 		d.data = append(d.data, b...)
 	}
 	d.n += int64(len(b))
 	d.cond.Broadcast()
 	d.mu.Unlock()
+	return nil
 }
 
-// toMemory moves the song into memory from a file that takes no more, as
-// on a full disk: it plays on, but is not kept.
-func (d *download) toMemory() {
+var errDownloadStorage = errors.New("audio download exceeds the memory limit without a writable file")
+
+// recoverStorage copies the readable prefix when a write fails. Readers
+// keep using the old file until the replacement contains the same bytes.
+func (d *download) recoverStorage() error {
+	var next *os.File
+	if d.keep != nil {
+		f, err := temporaryDownload()
+		if err == nil {
+			if _, err := io.CopyN(f, io.NewSectionReader(d.file, 0, d.n), d.n); err == nil {
+				next = f
+			} else {
+				f.Close()
+				os.Remove(f.Name())
+			}
+		}
+	}
+	var data []byte
+	if next == nil {
+		if d.n > maxMemoryDownload {
+			return errDownloadStorage
+		}
+		data = make([]byte, d.n)
+		if len(data) != 0 {
+			if _, err := d.file.ReadAt(data, 0); err != nil {
+				return err
+			}
+		}
+	}
 	d.mu.Lock()
-	defer d.mu.Unlock()
-	d.data = make([]byte, d.n, max(prealloc(d.size), d.n))
-	got, _ := d.file.ReadAt(d.data, 0)
-	d.data = d.data[:got]
-	d.n = int64(got)
-	d.file.Close()
-	os.Remove(d.part)
-	d.file, d.part = nil, ""
+	old, path := d.file, d.part
+	d.file, d.data, d.keep, d.part = next, data, nil, ""
+	if next != nil {
+		d.part = next.Name()
+	}
+	d.mu.Unlock()
+	old.Close()
+	os.Remove(path)
+	return nil
 }
 
 // hand gives the song, all in, to the cache, and reads it from where it
 // is kept. Windows moves no file that is open: it closes the file first,
 // and opens it again where it went, while no one reads it.
-func (d *download) hand() {
+func (d *download) hand() error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	if d.done {
+		return d.err
+	}
 	d.file.Close()
 	path, ok := d.keep(d.part, d.n)
-	f, err := os.Open(path)
-	if err != nil {
-		d.file, d.n, d.done, d.err = nil, 0, true, err
-		return
-	}
-	d.file = f
 	if ok {
 		d.part = ""
 	}
+	f, err := os.Open(path)
+	d.file = f
+	if err != nil {
+		d.n, d.done, d.err = 0, true, err
+		d.cond.Broadcast()
+	}
+	return err
 }
 
 // Close stops the download and wakes its readers: the stream lets the

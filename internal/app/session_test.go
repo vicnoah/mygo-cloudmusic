@@ -11,10 +11,11 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
-	"github.com/egoist/mygo/audio"
 	"github.com/waygu-music-plugin/sdk/bridge"
 	"github.com/waygu-music-plugin/sdk/platformrpc"
 	"github.com/waygu-music-plugin/sdk/pluginapi"
+
+	"waygu-music/internal/playbackaudio"
 )
 
 // A shared Subsonic source used to be assigned to whichever server the listener switched to.
@@ -294,7 +295,7 @@ func TestSessionRestsWhilePaused(t *testing.T) {
 	a := newTestApp()
 	a.pl.Changed = a.keepSession
 	a.pl.Cue([]pluginapi.Track{{ID: 7, Name: "宝船", Duration: 200000}})
-	out := audio.NewPlayer(&silence{})
+	out := playbackaudio.NewPlayer(&silence{})
 	out.SetVolume(0)
 	out.Play()
 	a.pl.Attach(out)

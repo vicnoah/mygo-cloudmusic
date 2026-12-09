@@ -3,7 +3,6 @@ package app
 import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/plugins/updater"
-	"github.com/egoist/mygo/plugins/updater/native"
 
 	"waygu-music/internal/githubdownload"
 )
@@ -24,12 +23,13 @@ var (
 // Chinese. It must run before App.Run.
 func (a *app) useUpdater() {
 	mygo.Updater.SetSource(&githubUpdateSource{client: githubdownload.Client(), key: updateKey})
-	mygo.Use(native.New(updater.Options{Language: "zh-Hans"}))
+	mygo.Use(updater.New(updater.Options{Language: "zh-Hans"}))
 	a.updates = true
 	// A check or an answer in the update window changes what the settings
 	// show.
 	updater.OnChange(func() {
 		a.syncPluginUpdateChecks()
+		a.redraw()
 		if a.settingsWin != nil {
 			a.settingsWin.Invalidate()
 		}

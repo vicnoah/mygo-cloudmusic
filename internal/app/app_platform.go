@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"github.com/waygu-music-plugin/sdk/pluginapi"
+	"github.com/waygu-music-plugin/sdk/pluginapi/artwork"
 	"github.com/waygu-music-plugin/sdk/pluginapi/network"
 )
 
@@ -51,13 +52,17 @@ func (a *app) defaultPlatform() pluginapi.ID {
 
 func (a *app) configurePlatformPlayer() {
 	if a.art != nil {
-		a.art.SetFetcher(func() func(string) ([]byte, error) {
-			owner, ctx := a.platformID, a.platformContext
-			if ctx == nil {
-				ctx = context.Background()
-			}
-			return func(url string) ([]byte, error) {
-				return (platformHost{a: a}).fetchArtwork(ctx, owner, url)
+		a.art.SetSizedFetcher(func() artwork.FetchArtwork {
+			owner, platformCtx := a.platformID, a.platformContext
+			return func(ctx context.Context, url string, size int) ([]byte, error) {
+				if platformCtx != nil {
+					request, cancel := context.WithCancel(ctx)
+					stop := context.AfterFunc(platformCtx, cancel)
+					defer stop()
+					defer cancel()
+					ctx = request
+				}
+				return (platformHost{a: a}).fetchArtwork(ctx, owner, url, size)
 			}
 		}, func() uint64 { return a.platformGeneration })
 	}

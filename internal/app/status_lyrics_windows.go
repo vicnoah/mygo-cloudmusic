@@ -12,13 +12,14 @@ import (
 
 // statusLyricsNative owns the read-only lyric window in the Explorer taskbar.
 type statusLyricsNative struct {
-	win       *mygo.Window
-	monitor   func()
-	placement taskbarLyricsPlacement
-	frame     statusLyricsFrame
-	position  func() time.Duration
-	ready     bool
-	lastError string
+	win          *mygo.Window
+	presentation *ui.Signal[taskbarLyricPresentation]
+	monitor      func()
+	placement    taskbarLyricsPlacement
+	frame        statusLyricsFrame
+	position     func() time.Duration
+	ready        bool
+	lastError    string
 }
 
 func (s *statusLyricsNative) update(enabled bool, frame statusLyricsFrame, position func() time.Duration) {
@@ -40,9 +41,7 @@ func (s *statusLyricsNative) update(enabled bool, frame statusLyricsFrame, posit
 		return
 	}
 	s.frame = frame
-	if s.win != nil && !s.win.IsDestroyed() {
-		s.win.Invalidate()
-	}
+	s.publishPresentation()
 	s.present()
 }
 
@@ -52,10 +51,16 @@ func (s *statusLyricsNative) setPlacement(p taskbarLyricsPlacement) {
 		s.destroyWindow()
 	}
 	s.placement = p
-	if s.win != nil && old.dark != p.dark {
-		s.win.Invalidate()
+	if old.dark != p.dark {
+		s.publishPresentation()
 	}
 	s.present()
+}
+
+func (s *statusLyricsNative) publishPresentation() {
+	if s.presentation != nil {
+		s.presentation.Set(taskbarLyricPresentation{s.frame, s.placement.dark})
+	}
 }
 
 func (s *statusLyricsNative) present() {
@@ -86,20 +91,22 @@ func (s *statusLyricsNative) present() {
 func (s *statusLyricsNative) openWindow() {
 	p := s.placement
 	dpi := int(max(p.dpi, 96))
+	presentation := ui.NewSignal(taskbarLyricPresentation{s.frame, p.dark})
 	w := mygo.NewWindow(mygo.WindowOptions{
 		Title: "任务栏歌词", Panel: true, Hidden: true, Frameless: true,
 		Transparent: true, DisableShadow: true, DisableResize: true,
 		Vibrancy: mygo.VibrancyGlassClear,
 		Width:    max(1, p.width*96/dpi), Height: max(1, p.height*96/dpi),
-		Content: ui.View(func(c *ui.Context) {
-			frame := s.frame
-			if frame.playing {
-				frame.position = s.position()
-			}
-			taskbarLyricsView(c, frame, s.placement.dark)
+		Content: ui.View(func() {
+			taskbarLyricsView(presentation.Get, func() time.Duration {
+				if s.position != nil {
+					return s.position()
+				}
+				return presentation.Peek().frame.position
+			})
 		}),
 	})
-	s.win, s.ready = w, false
+	s.win, s.ready, s.presentation = w, false, presentation
 	w.SetVibrancy(mygo.VibrancyNone)
 	w.SetIgnoreMouseEvents(true)
 	if err := placeTaskbarLyricsWindow(w, p); err != nil {
@@ -115,14 +122,14 @@ func (s *statusLyricsNative) openWindow() {
 	})
 	w.OnClosed(func() {
 		if s.win == w {
-			s.win, s.ready = nil, false
+			s.win, s.ready, s.presentation = nil, false, nil
 		}
 	})
 }
 
 func (s *statusLyricsNative) destroyWindow() {
 	w := s.win
-	s.win, s.ready = nil, false
+	s.win, s.ready, s.presentation = nil, false, nil
 	if w != nil && !w.IsDestroyed() {
 		w.Hide()
 		detachTaskbarLyricsWindow(w)

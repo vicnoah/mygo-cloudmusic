@@ -207,6 +207,9 @@ func (a *app) commitPlatform(id appplatform.ID, persist bool) {
 	if id != "" {
 		a.activatePlatformView()
 	}
+	if a.platformView != nil {
+		a.platformView.Set(a.platformGeneration)
+	}
 
 	if persist {
 		a.settings.save()

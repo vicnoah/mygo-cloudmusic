@@ -5,7 +5,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/egoist/mygo/audio"
+	"waygu-music/internal/playbackaudio"
 )
 
 // How long pausing and resuming fade the music out and in.
@@ -23,7 +23,7 @@ type fadeLevelOutput interface {
 }
 
 type audioPlayerOutput struct {
-	*audio.Player
+	*playbackaudio.Player
 }
 
 func (a audioPlayerOutput) setVolume(v float64) {

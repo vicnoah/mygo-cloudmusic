@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"waygu-music/internal/pluginregistry"
@@ -156,8 +157,8 @@ func (a *app) showPluginUpdateNotice(offer pluginUpdateOffer) {
 	win := mygo.NewWindow(mygo.WindowOptions{
 		Title: "插件更新", Width: 435, Height: 190, UseContentSize: true,
 		DisableResize: true, DisableMaximize: true, DisableMinimize: true,
-		Content: ui.View(func(c *ui.Context) {
-			pluginUpdateNoticeView(c, name, offer.target.version, offer.review.Release.Version, func() {
+		Content: ui.View(func() {
+			pluginUpdateNoticeView(name, offer.target.version, offer.review.Release.Version, func() {
 				a.confirmPluginUpdate(offer)
 			}, func() {
 				a.remindPluginUpdateLater(offer, time.Now())
@@ -179,18 +180,18 @@ func (a *app) showPluginUpdateNotice(offer pluginUpdateOffer) {
 	win.Focus()
 }
 
-func pluginUpdateNoticeView(c *ui.Context, name, current, latest string, update, later func()) {
-	ui.Column(c).FillWidth().Padding(22).Gap(10).Children(func() {
-		ui.Text(c, name+" 有新版本").FontSize(19).FontWeight(650).Wrap()
-		ui.Text(c, current+" → "+latest).FontSize(14).Wrap()
-		ui.Text(c, "更新完成后，重启应用即可使用新版本。").TextColor(c.Theme().TextMuted).FontSize(13).Wrap()
-		ui.Row(c).FillWidth().Gap(8).Justify(ui.End).Children(func() {
-			if ui.Button(c, "稍后").Clicked() {
+func pluginUpdateNoticeView(name, current, latest string, update, later func()) {
+	ui.Column().Style(s.Width(s.Fill), s.Padding(22), s.Gap(10)).Children(func() {
+		ui.Text(name+" 有新版本").Style(s.FontSize(19), s.FontWeight(650))
+		ui.Text(current + " → " + latest).Style(s.FontSize(14))
+		ui.Text("更新完成后，重启应用即可使用新版本。").Style(s.TextColor(s.Palette.TextMuted), s.FontSize(13))
+		ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Justify(s.End)).Children(func() {
+			ui.Button("稍后").OnClick(func() {
 				later()
-			}
-			if ui.PrimaryButton(c, "立即更新").Clicked() {
+			})
+			ui.PrimaryButton("立即更新").OnClick(func() {
 				update()
-			}
+			})
 		})
 	})
 }

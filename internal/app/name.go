@@ -27,6 +27,9 @@ const dataName = "Wagyu Music"
 // moveOldData.
 func useDataPaths() {
 	name := dataName
+	if localTestBuild() {
+		name = localTestName
+	}
 	if exe, err := os.Executable(); err == nil {
 		// The development app's executable is "Wagyu Music Dev.exe" on
 		// Windows, "Wagyu Music Dev" in its bundle, and "wagyu-music-dev"

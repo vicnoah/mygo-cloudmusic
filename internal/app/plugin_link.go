@@ -2,16 +2,13 @@ package app
 
 import (
 	"context"
-	"crypto/sha256"
 	"errors"
-	"fmt"
+
 	"net/url"
-	"runtime"
 	"strings"
 	"time"
 
 	"github.com/egoist/mygo"
-	"github.com/egoist/mygo/ui"
 
 	"waygu-music/internal/platformcatalog"
 	"waygu-music/internal/pluginregistry"
@@ -182,60 +179,4 @@ func pluginLinkUpToDate(pkg *managedPlugin, review pluginregistry.GitHubReview) 
 	}
 	artifact, err := review.CurrentArtifact()
 	return err == nil && strings.EqualFold(artifact.SHA256, pkg.installed.Archive)
-}
-
-func (a *app) pluginLinkDialog(c *ui.Context, p pluginManagerColors, width float32) {
-	d := &a.pluginLink
-	wasOpen := d.open
-	ui.DialogBase(c.Key("plugin-install-link"), &d.open, func(backdrop, panel ui.Element) {
-		backdrop.Background(ui.RGBA(0, 0, 0, 0.36))
-		panel.Width(min(468, width-40)).Padding(22).Radius(14).Gap(11).Background(p.panel).
-			Border(1, p.border).Shadow(0, 14, 36, -6, ui.RGBA(0, 0, 0, 0.25))
-		ui.Text(c, "从 GitHub 安装插件").FontSize(19).FontWeight(700)
-		if d.repo != "" {
-			ui.Text(c, d.repo).FontSize(13).TextColor(p.muted).Wrap()
-		}
-		review := d.review
-		switch {
-		case d.loading:
-			ui.Text(c, "正在验证发布清单…").FontSize(13)
-		case d.message != "":
-			ui.Text(c, d.message).FontSize(13).Wrap()
-		case review.Source.Package != "":
-			name := review.Release.Name
-			if name == "" {
-				name = review.Source.Package
-			}
-			ui.Text(c, name+" · v"+review.Release.Version).FontSize(15).FontWeight(650).Wrap()
-			ui.Text(c, "适配当前设备 · "+runtime.GOOS+"/"+runtime.GOARCH).FontSize(12).TextColor(p.muted)
-			if review.Source.Catalog == platformcatalog.OfficialCatalog {
-				ui.Text(c, "肥牛音乐官方发布").FontSize(12).TextColor(p.accent)
-			} else {
-				fingerprint := sha256.Sum256(review.Source.TrustedKey)
-				ui.Text(c, fmt.Sprintf("社区发布 · 签名指纹 %x", fingerprint[:8])).FontSize(12).TextColor(p.muted).Wrap()
-				ui.Text(c, "确认后将下载并运行该仓库发布的原生插件。").FontSize(13).Wrap()
-			}
-		}
-		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-			ui.Spacer(c)
-			if ui.Button(c, "取消").Clicked() {
-				a.closePluginLink()
-			}
-			if !d.loading && d.message == "" && review.Source.Package != "" {
-				label := "安装"
-				if pkg := a.managedPlugins[review.Source.Package]; pkg != nil && pkg.installed.Path != "" {
-					label = "更新"
-					if pluginLinkUpToDate(pkg, review) {
-						label = "在插件管理中查看"
-					}
-				}
-				if ui.PrimaryButton(c, label).Clicked() {
-					a.confirmPluginLink()
-				}
-			}
-		})
-	})
-	if wasOpen && !d.open {
-		a.closePluginLink()
-	}
 }

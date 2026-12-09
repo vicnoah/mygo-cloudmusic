@@ -5,9 +5,22 @@ import (
 	"testing"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/waygu-music-plugin/sdk/pluginapi/lyrics"
 )
+
+// The taskbar lyrics overlay leaves the taskbar visible outside the lyric text.
+func TestTaskbarLyricsKeepBackgroundTransparent(t *testing.T) {
+	tt := ui.NewTester(func() {
+		taskbarLyricsView(func() taskbarLyricPresentation {
+			return taskbarLyricPresentation{frame: statusLyricsFrame{original: "Lyric", fontSize: 14}}
+		}, nil)
+	}, 200, 36)
+	if alpha := tt.Image().RGBAAt(190, 4).A; alpha != 0 {
+		t.Fatalf("the lyrics window covers the taskbar background: alpha = %d", alpha)
+	}
+}
 
 // Status lyrics advance at line boundaries and clear whenever the new track has no lines.
 func TestStatusLyricFollowsPlaybackPosition(t *testing.T) {
@@ -111,7 +124,10 @@ func TestTaskbarLyricViewportFitsGlyphHeight(t *testing.T) {
 		statusLyricsLine: statusLyricsLine{original: "Dropping gypsy letters", translation: "Lắng nghe những giấc mơ"},
 		font:             "sans-serif", fontSize: 12,
 	}
-	tester := ui.NewTester(func(c *ui.Context) { taskbarLyricsView(c, frame, true) }, 170, 48)
+	tester := ui.NewTester(func() {
+		taskbarLyricsView(func() taskbarLyricPresentation { return taskbarLyricPresentation{frame, true} }, nil)
+	}, 170, 48)
+	defer tester.Close()
 	tester.Frame()
 	first, ok := tester.Find(frame.original)
 	if !ok {
@@ -121,8 +137,8 @@ func TestTaskbarLyricViewportFitsGlyphHeight(t *testing.T) {
 	if !ok {
 		t.Fatal("missing translated lyric viewport")
 	}
-	_, originalHeight := ui.ShapeText(frame.original, ui.Font{Family: frame.font, Size: 12, Weight: 600}, 0).Size()
-	_, translationHeight := ui.ShapeText(frame.translation, ui.Font{Family: frame.font, Size: 9, Weight: 400}, 0).Size()
+	originalHeight := ui.ShapeText(frame.original, s.Of(s.Font(frame.font), s.FontSize(12), s.FontWeight(600)), 0).Height
+	translationHeight := ui.ShapeText(frame.translation, s.Of(s.Font(frame.font), s.FontSize(9), s.FontWeight(400)), 0).Height
 	if first.H < originalHeight || second.H < translationHeight || first.Y+first.H > second.Y || second.Y+second.H > 48 {
 		t.Fatalf("viewports do not leave room for the shaped text: original=%+v (%v) translation=%+v (%v)",
 			first, originalHeight, second, translationHeight)

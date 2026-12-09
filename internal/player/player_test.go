@@ -7,9 +7,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/egoist/mygo/audio"
-
 	"github.com/waygu-music-plugin/sdk/pluginapi"
+
+	"waygu-music/internal/playbackaudio"
 )
 
 func TestPlayEmptyQueue(t *testing.T) {
@@ -35,7 +35,7 @@ func posted() (chan func(), *Player) {
 	ch := make(chan func(), 16)
 	p := New(func(fn func()) { ch <- fn })
 	p.Cue([]pluginapi.Track{{ID: 1, Name: "一", Duration: 600000}})
-	out := audio.NewPlayer(silence{})
+	out := playbackaudio.NewPlayer(silence{})
 	out.SetVolume(0)
 	out.Play()
 	p.Attach(out)

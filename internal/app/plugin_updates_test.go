@@ -87,8 +87,8 @@ func TestPluginUpdateLaterPersistsReminder(t *testing.T) {
 	t.Cleanup(func() { updateChecks = old })
 	a, offer := pluginUpdateTestApp(t)
 	now := time.Unix(1000, 0)
-	view := ui.NewTester(func(c *ui.Context) {
-		pluginUpdateNoticeView(c, "Library", offer.target.version, offer.review.Release.Version,
+	view := ui.NewTester(func() {
+		pluginUpdateNoticeView("Library", offer.target.version, offer.review.Release.Version,
 			func() { t.Fatal("Later confirmed the update") },
 			func() { a.remindPluginUpdateLater(offer, now) })
 	}, 435, 190)

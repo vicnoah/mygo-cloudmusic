@@ -19,6 +19,9 @@ import (
 func desktopApplicationID() string {
 	switch runtime.GOOS {
 	case "windows":
+		if localTestBuild() {
+			return "Egoist.WagyuMusic.MyGoNativeBeta6"
+		}
 		return "Egoist.WagyuMusic"
 	case "linux":
 		if path, err := os.Executable(); err == nil {

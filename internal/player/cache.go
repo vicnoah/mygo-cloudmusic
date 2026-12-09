@@ -191,7 +191,7 @@ func (c *Cache) promoteLegacy(ctx context.Context, track cacheTrack, id int64, i
 }
 
 // download fetches the song of the stream st into a file, to keep once it
-// has all come in; or into memory, if the cache would not keep it.
+// has all come in. Uncached songs use temporary storage for playback.
 func (c *Cache) download(ctx context.Context, track cacheTrack, st *pluginapi.Stream) *download {
 	part := c.part(st)
 	if part == nil {

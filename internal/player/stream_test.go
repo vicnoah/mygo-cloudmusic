@@ -3,6 +3,7 @@ package player
 import (
 	"context"
 	"errors"
+	"io"
 	"math"
 	"net/http"
 	"net/http/httptest"
@@ -382,30 +383,84 @@ func TestDownloadSelfSignedHTTPS(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	dl := startDownload(srv.URL, 17, nil, nil)
+	dl := startDownloadWith(t.Context(), &pluginapi.Stream{URL: srv.URL, Size: 17}, nil, nil)
 	defer dl.Close()
-	dl.waitFor(17)
-	dl.mu.Lock()
-	defer dl.mu.Unlock()
-	if dl.err != nil {
-		t.Fatalf("download failed: %v", dl.err)
+	got, err := io.ReadAll(&downloadReader{d: downloadView{download: dl, ctx: t.Context()}})
+	if err != nil {
+		t.Fatal(err)
 	}
-	if got := string(dl.data); got != "self-signed audio" {
+	if string(got) != "self-signed audio" {
 		t.Errorf("got %q, want 'self-signed audio'", got)
 	}
 }
 
-// A song the cache won't keep sets aside no more memory than maxPrealloc,
-// whatever size the API says it is, which it set aside in full before.
-func TestStreamSizeIsNotTrusted(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("short")) }))
+// An uncached stream of unknown size can read earlier bytes after passing the memory budget.
+func TestUncachedDownloadCanSeekBack(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.(http.Flusher).Flush()
+		w.Write([]byte("first"))
+		block := make([]byte, 64<<10)
+		for range maxMemoryDownload / len(block) {
+			if _, err := w.Write(block); err != nil {
+				return
+			}
+		}
+		w.Write([]byte("last"))
+	}))
 	defer srv.Close()
-	dl := startDownload(srv.URL, 1<<40, nil, nil)
+	c := NewCache(t.TempDir(), 0)
+	dl := c.download(t.Context(), cacheTestRef(1), &pluginapi.Stream{URL: srv.URL, Type: "flac"})
 	defer dl.Close()
+	view := downloadView{download: dl, ctx: t.Context()}
+	if n, err := io.Copy(io.Discard, &downloadReader{d: view}); err != nil || n != maxMemoryDownload+9 {
+		t.Fatalf("downloaded %d bytes: %v", n, err)
+	}
+	for offset, want := range map[int64]string{maxMemoryDownload + 5: "last", 0: "first"} {
+		got := make([]byte, len(want))
+		if _, err := io.ReadFull(&downloadReader{d: view, pos: offset}, got); err != nil || string(got) != want {
+			t.Errorf("read at %d = %q, %v", offset, got, err)
+		}
+	}
 	dl.mu.Lock()
-	n := cap(dl.data)
+	part, backing := dl.part, cap(dl.data)
 	dl.mu.Unlock()
-	if n > maxPrealloc {
-		t.Errorf("set aside %d bytes", n)
+	if part == "" || backing != 0 {
+		t.Fatalf("part = %q, memory = %d bytes", part, backing)
+	}
+	dl.Close()
+	for deadline := time.Now().Add(2 * time.Second); ; time.Sleep(time.Millisecond) {
+		_, err := os.Stat(part)
+		if errors.Is(err, os.ErrNotExist) {
+			break
+		}
+		if err != nil || time.Now().After(deadline) {
+			t.Fatalf("temporary file left behind: %v", err)
+		}
+	}
+}
+
+// When disks are unavailable, large or unknown-length streams cannot fill the heap.
+func TestDownloadWithoutWritableStorageIsBounded(t *testing.T) {
+	blocked := filepath.Join(t.TempDir(), "not-a-directory")
+	if err := os.WriteFile(blocked, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TMPDIR", blocked)
+	t.Setenv("TMP", blocked)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.(http.Flusher).Flush()
+		block := make([]byte, 64<<10)
+		for range maxMemoryDownload/len(block) + 2 {
+			if _, err := w.Write(block); err != nil {
+				return
+			}
+		}
+	}))
+	defer srv.Close()
+	dl := startDownloadWith(t.Context(), &pluginapi.Stream{URL: srv.URL}, nil, nil)
+	defer dl.Close()
+	n, err := io.Copy(io.Discard, &downloadReader{d: downloadView{download: dl, ctx: t.Context()}})
+	if !errors.Is(err, errDownloadStorage) || n == 0 || n > maxMemoryDownload {
+		t.Fatalf("downloaded %d bytes: %v", n, err)
 	}
 }

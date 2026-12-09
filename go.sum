@@ -9,8 +9,8 @@ github.com/davecgh/go-spew v1.1.1 h1:vj9j/u1bqnvCEfJOwUhtlOARqs3+rkHYY13jYWTU97c
 github.com/davecgh/go-spew v1.1.1/go.mod h1:J7Y8YcW2NihsgmVo/mv3lAwl/skON4iLHjSsI+c5H38=
 github.com/ebitengine/purego v0.11.1 h1:2zpWRSQNVKN4eKsKO9eM1ILDgWfYMY9GwqRmK6XeQ/0=
 github.com/ebitengine/purego v0.11.1/go.mod h1:DCHPP08djqhNSoTfImcnHYQRZmd0qhakvrozqaEYhGQ=
-github.com/egoist/mygo v0.10.0 h1:HpLUrlh6WES+4VYbz5K0TvUSw/v8PSdjT/ttiUYrBFM=
-github.com/egoist/mygo v0.10.0/go.mod h1:Hw9sxdSQ4tHuehHw5Q6alR1qTS8kgv3oSFxEejg+7qo=
+github.com/egoist/mygo v1.0.0-beta.8 h1:VnS1IFV8VPXWSo+l6Z9064utJQG5Vy6K14fzJ6IftxY=
+github.com/egoist/mygo v1.0.0-beta.8/go.mod h1:iAc9i/Bl2Xfjb76Xia5pMHmUC/rbtmjrYuN666m7ueQ=
 github.com/fatih/color v1.13.0 h1:8LOYc1KYPPmyKMuN8QV2DNRWNbLo6LZ0iLs8+mlH53w=
 github.com/fatih/color v1.13.0/go.mod h1:kLAiJbzzSOZDVNGyDpeOxJ47H46qBXwg5ILebYFFOfk=
 github.com/go-text/typesetting v0.3.5 h1:XZPUooClHY0Vf/rFyUyuPRNEkawARaFzLMQcXLSEyPk=
@@ -67,10 +67,10 @@ github.com/supersonic-app/go-upnpcast v0.1.1-0.20260517163705-d76cd97c192f h1:G2
 github.com/supersonic-app/go-upnpcast v0.1.1-0.20260517163705-d76cd97c192f/go.mod h1:o/QGDTK3qdaS3h9Bt8aH5ywgbWbrPVzPCHlZYFs0IHY=
 github.com/ulikunitz/xz v0.5.15 h1:9DNdB5s+SgV3bQ2ApL10xRc35ck0DuIX/isZvIk+ubY=
 github.com/ulikunitz/xz v0.5.15/go.mod h1:nbz6k7qbPmH4IRqmfOplQw/tblSgqTqBwxkY0oWt/14=
-github.com/waygu-music-plugin/fnmusic v0.1.6 h1:2pf9ykDnxV6svMMmgshUAFL1Cl8V0xiW3+hZMNO+rvE=
-github.com/waygu-music-plugin/fnmusic v0.1.6/go.mod h1:Z8xxiZwy1l0AC9W9eJWcCK1NwXKbmIoiJ82dfuvxKQk=
-github.com/waygu-music-plugin/sdk v0.1.4 h1:A0/9LgM+rqAQuZ6UOGsN6EGHjdnf89Aiy96FXM5UEn4=
-github.com/waygu-music-plugin/sdk v0.1.4/go.mod h1:IRNYpLXVtWEJj4crqSflLSqadDhDRGkotN3CEnzKTtY=
+github.com/waygu-music-plugin/fnmusic v0.1.7 h1:T/V6tlISh9rJvnvOxF/CF1MG0j4EpLdjUCbvdeyjG/k=
+github.com/waygu-music-plugin/fnmusic v0.1.7/go.mod h1:/+Vb7pRxFkoe/2pycpqnCE6RLPnuoQ1gRgXHWbg64m0=
+github.com/waygu-music-plugin/sdk v0.1.5 h1:vn+X+Yr+O1LkvpjcG+S1porKsOhaAMch4Slqkm92w1A=
+github.com/waygu-music-plugin/sdk v0.1.5/go.mod h1:jhRVXsY9D+FD2gRiclY5rYOz0IpFt/1vwMP80+jnXjc=
 go.digitalxero.dev/rpm v0.3.4 h1:iq+rx7zB6wQeNhLQ1mcvW92v9ZqNaxCvuu0+nPVit4w=
 go.digitalxero.dev/rpm v0.3.4/go.mod h1:45EsEzHamzqInyWQx9vpj7OYpL0BrkbQF87VdrLn5wo=
 golang.org/x/crypto v0.57.0 h1:3ZVCjf8Ggz7zneR/EHRVx68Ctf+2pmIMP2UFhh9cC6M=

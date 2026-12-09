@@ -22,11 +22,6 @@ import (
 //go:embed tray/tray-template.png
 var trayTemplate []byte
 
-// trayColor is the app's icon, for the notification area.
-//
-//go:embed tray/tray.png
-var trayColor []byte
-
 func showsTray(s settings) bool {
 	return runtime.GOOS != "darwin" || s.AppIcon != "dock" || s.StatusLyrics
 }
@@ -94,7 +89,7 @@ func trayArtwork() ([]byte, bool) {
 	if runtime.GOOS == "darwin" {
 		return trayTemplate, true
 	}
-	return trayColor, false
+	return desktopApplicationIcon(), false
 }
 
 // trayMenu is the icon's menu: the window, the player's controls,

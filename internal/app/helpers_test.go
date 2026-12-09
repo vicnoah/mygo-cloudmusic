@@ -1,7 +1,6 @@
 package app
 
 import (
-	"github.com/egoist/mygo/ui"
 	"github.com/waygu-music-plugin/sdk/pluginapi"
 	"github.com/waygu-music-plugin/sdk/pluginapi/artwork"
 
@@ -16,14 +15,14 @@ func newTestApp() *app {
 	return a
 }
 
-func (a *app) view(c *ui.Context)         { a.windowRoot(pluginapi.MainWindow)(c) }
-func (a *app) settingsView(c *ui.Context) { a.windowRoot(pluginapi.SettingsWindow)(c) }
+func (a *app) view()         { a.windowRoot(pluginapi.MainWindow)() }
+func (a *app) settingsView() { a.windowRoot(pluginapi.SettingsWindow)() }
 
 func testRegistration(id pluginapi.ID, configure func(pluginapi.Startup) pluginapi.Adapter) pluginapi.Registration {
 	return pluginapi.Registration{
 		Info: pluginapi.Info{ID: id, Name: string(id)},
 		Start: func(s pluginapi.Startup) pluginapi.Adapter {
-			s.RegisterWindow(pluginapi.MainWindow, pluginapi.Window{Root: func(*ui.Context) {}})
+			s.RegisterWindow(pluginapi.MainWindow, pluginapi.Window{Root: func() {}})
 			if configure != nil {
 				return configure(s)
 			}

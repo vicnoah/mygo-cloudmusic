@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/waygu-music-plugin/sdk/pluginapi"
 )
@@ -68,10 +69,10 @@ func (a *app) scheduleStartupNotice(local *localPlugin, request uint64) {
 			a.pluginStartup.notice = mygo.NewWindow(mygo.WindowOptions{
 				Title: appName, Width: 350, Height: 115, UseContentSize: true,
 				DisableResize: true, DisableMaximize: true, DisableMinimize: true, DisableClose: true,
-				Content: ui.View(func(c *ui.Context) {
-					ui.Column(c).Fill().Padding(22).Gap(8).Children(func() {
-						ui.Text(c, "正在启动 "+name).FontSize(17).FontWeight(650).Wrap()
-						ui.Text(c, "正在准备插件窗口…").FontSize(13).TextColor(c.Theme().TextMuted)
+				Content: ui.View(func() {
+					ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(22), s.Gap(8)).Children(func() {
+						ui.Text("正在启动 "+name).Style(s.FontSize(17), s.FontWeight(650))
+						ui.Text("正在准备插件窗口…").Style(s.FontSize(13), s.TextColor(s.Palette.TextMuted))
 					})
 				}),
 			})
@@ -99,24 +100,4 @@ func (a *app) failPluginStartup(id pluginapi.ID, err error) {
 	a.pluginStartup.failure = "无法启动 " + a.startupPluginName(id) + "：" + err.Error()
 	a.openPluginManager()
 	a.redraw()
-}
-
-func (a *app) pluginStartupRecovery(c *ui.Context, p pluginManagerColors) {
-	if a.pluginStartup.failure == "" {
-		return
-	}
-	id := a.pluginStartup.failed
-	local := a.localPlugins[id]
-	canRetry := local != nil && local.program.Path != "" && local.pending == nil
-	ui.Column(c).FillWidth().Background(p.panel).Border(1, p.border).Radius(12).Padding(12).Gap(8).Children(func() {
-		ui.Text(c, a.pluginStartup.failure).Wrap().FontSize(13).TextColor(c.Theme().Danger)
-		ui.Row(c).Gap(8).Children(func() {
-			if ui.Button(c, "重试").Disabled(!canRetry).Clicked() {
-				a.startLocalPlugin(id)
-			}
-			if ui.Button(c, "使用飞牛音乐").Clicked() {
-				a.setPlatform(a.defaultPlatform())
-			}
-		})
-	})
 }

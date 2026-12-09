@@ -24,7 +24,7 @@ func capturePluginSnapshot(a *app, known *uint64) PluginSnapshot {
 	s := PluginSnapshot{
 		Current: pl.Current(), Playing: pl.Playing(), Loading: pl.Loading(),
 		Ready: pl.Ready(), Shuffle: pl.Shuffle(), Repeat: pl.Repeat(), Radio: pl.Radio(), Error: pl.Err(),
-		Position: pl.Position(), Duration: pl.Duration(), Volume: h.Volume(), Presentation: h.Presentation(),
+		Position: pl.Position(), PositionRevision: pl.PositionRevision(), Duration: pl.Duration(), Volume: h.Volume(), Presentation: h.Presentation(),
 		Desktop: h.DesktopSettings(), Decoder: h.DecoderStatus(), Casting: h.Casting(),
 		EQ: h.EqualizerSettings(), EQAvailable: h.EqualizerAvailable(), Search: h.GlobalSearchHistory(),
 	}

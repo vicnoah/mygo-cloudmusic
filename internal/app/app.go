@@ -8,11 +8,14 @@ import (
 	"runtime"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/ui"
 	"github.com/waygu-music-plugin/sdk/desktop"
 	appplatform "github.com/waygu-music-plugin/sdk/pluginapi"
 	"github.com/waygu-music-plugin/sdk/pluginapi/artwork"
+	"github.com/waygu-music-plugin/sdk/pluginapi/storage"
 
 	"waygu-music/internal/player"
 	"waygu-music/internal/player/mpv"
@@ -20,22 +23,40 @@ import (
 
 // app owns the native windows and the services shared by platform plugins.
 type app struct {
-	win, settingsWin  *mygo.Window
-	pluginsWin        *mygo.Window
-	desktopLyrics     desktop.LyricsWindow
-	tray              *mygo.Tray
-	statusLyrics      statusLyrics
-	art               *artwork.Cache
-	pl                *player.Player
-	toast             string
-	volume            float64
-	desktopTasks      desktopTasks
-	mpvDone, mpvTotal int64
-	mpvCancel         context.CancelFunc
-	cacheMeasure      uint64
-	cacheLimitRev     atomic.Uint64
-	cacheLimitMu      sync.Mutex
-	quitting          bool
+	win, settingsWin         *mygo.Window
+	pluginsWin               *mygo.Window
+	desktopView              *ui.Signal[appplatform.DesktopSettings]
+	eqView                   *ui.Signal[bool]
+	toastView                *ui.Signal[string]
+	castingView              *ui.Signal[appplatform.CastingState]
+	decoderView              *ui.Signal[appplatform.DecoderStatus]
+	platformView             *ui.Signal[uint64]
+	playbackTrack            *ui.Signal[*appplatform.Track]
+	playbackQueue            *ui.Signal[appplatform.QueueViewState]
+	playbackLyrics           *ui.Signal[lyricsViewState]
+	playbackStream           *ui.Signal[*appplatform.Stream]
+	playbackRadio            *ui.Signal[string]
+	playbackPausedPosition   *ui.Signal[time.Duration]
+	playbackPositionRevision *ui.Signal[uint64]
+	playbackPlaying          *ui.Signal[bool]
+	playbackStatus           *ui.Signal[appplatform.PlaybackViewState]
+	playbackVolume           *ui.Signal[float64]
+	managerView              *pluginManager
+	desktopLyrics            desktop.LyricsWindow
+	tray                     *mygo.Tray
+	statusLyrics             statusLyrics
+	art                      *artwork.Cache
+	artworkScale             float32
+	pl                       *player.Player
+	toast                    string
+	volume                   float64
+	desktopTasks             desktopTasks
+	mpvDone, mpvTotal        int64
+	mpvCancel                context.CancelFunc
+	cacheMeasure             uint64
+	cacheLimitRev            atomic.Uint64
+	cacheLimitMu             sync.Mutex
+	quitting                 bool
 
 	settings  settings
 	cacheUsed int64
@@ -64,12 +85,43 @@ func (a *app) post(fn func()) {
 }
 
 func (a *app) redraw() {
+	if a.playbackTrack != nil {
+		a.playbackTrack.Set(a.pl.Current())
+		a.playbackPlaying.Set(a.pl.Playing())
+		a.playbackStatus.Set(appplatform.ReadPlaybackView(a.pl))
+		a.playbackQueue.Set(a.queueViewState())
+		a.playbackLyrics.Set(a.lyricsViewState())
+		a.playbackStream.Set(a.pl.Stream())
+		a.playbackRadio.Set(a.pl.Radio())
+		a.playbackPositionRevision.Set(a.pl.PositionRevision())
+		if !a.pl.Playing() {
+			a.playbackPausedPosition.Set(a.pl.Position())
+		}
+	}
+	if a.playbackVolume != nil {
+		a.playbackVolume.Set(a.volume)
+	}
+	if a.desktopView != nil {
+		a.desktopView.Set((platformHost{a: a}).DesktopSettings())
+	}
+	if a.eqView != nil {
+		a.eqView.Set(a.eqAvailable())
+	}
+	if a.toastView != nil {
+		a.toastView.Set(a.toast)
+	}
+	if a.castingView != nil {
+		a.castingView.Set((platformHost{a: a}).castingState())
+	}
+	if a.decoderView != nil {
+		a.decoderView.Set((platformHost{a: a}).DecoderStatus())
+	}
 	if a.win != nil {
 		a.win.Invalidate()
 	}
 	a.desktopLyrics.Invalidate()
 	if a.pluginsWin != nil {
-		a.pluginsWin.Invalidate()
+		a.refreshPluginManagerView()
 	}
 	for _, window := range a.mountedWindows {
 		if window.updated != nil {
@@ -119,6 +171,9 @@ func run(registrations []appplatform.Registration, managed bool) error {
 	// Before the lock and anything that reads them: the app's folders are
 	// named in ASCII, though it calls itself 肥牛音乐.
 	useDataPaths()
+	if localTestBuild() {
+		storage.UseCredentialService("")
+	}
 	// Starting the app again, as from its shortcut while it plays from the
 	// tray, hands the launch over to the instance already running, which
 	// opens its window again, instead of running a second app beside it.
@@ -131,7 +186,7 @@ func run(registrations []appplatform.Registration, managed bool) error {
 	if err := desktop.SetApplicationIdentity(desktopApplicationID()); err != nil {
 		return err
 	}
-	if runtime.GOOS == "windows" && !mygo.IsDev() {
+	if runtime.GOOS == "windows" && !mygo.IsDev() && !localTestBuild() {
 		if err := PrepareInstallerShortcuts(); err != nil {
 			log.Print(err)
 		}
@@ -143,8 +198,10 @@ func run(registrations []appplatform.Registration, managed bool) error {
 		a.pluginContext, a.cancelPlugins = context.WithCancel(context.Background())
 	}
 	var startupErr error
-	moveOldData()
-	a.useUpdater()
+	if !localTestBuild() {
+		moveOldData()
+		a.useUpdater()
+	}
 	linkScheme := "wagyu-music"
 	if managed {
 		dev := mygo.IsDev()
@@ -153,7 +210,7 @@ func run(registrations []appplatform.Registration, managed bool) error {
 		}
 		// On Windows an in-app update replaces the executable without running
 		// the installer that adds the protocol handler.
-		if dev || runtime.GOOS == "windows" && !mygo.App.IsURLSchemeRegistered(linkScheme) {
+		if !localTestBuild() && (dev || runtime.GOOS == "windows" && !mygo.App.IsURLSchemeRegistered(linkScheme)) {
 			if err := mygo.App.RegisterURLScheme(linkScheme); err != nil {
 				log.Print(err)
 			}
@@ -170,10 +227,13 @@ func run(registrations []appplatform.Registration, managed bool) error {
 		}
 		a.settings = loadSettings(a.platformRegistrations...)
 		a.loadPluginRegistry()
+		if managed && localTestBuild() {
+			a.loadPreviewPlugins()
+		}
 		a.settings.applyAppearance()
 		// Before the window: on Windows it lays out its content as it is
 		// made, and the view asks the player what plays.
-		a.art = artwork.NewCache(a.post)
+		a.art = artwork.NewCache(a.post, mygo.RunOnMain)
 		a.pl = player.New(a.post)
 		a.pl.Cache = newSongCache(a.settings.CacheMB)
 		a.syncMPVSettings()
@@ -198,6 +258,7 @@ func run(registrations []appplatform.Registration, managed bool) error {
 		}
 		a.configurePlatformPlayer()
 		a.win = mygo.NewWindow(a.startupWindowOptions())
+		artwork.TrackDisplayScale(a.win, &a.artworkScale)
 		_ = a.win.SetIcon(desktopApplicationIcon())
 		a.measureCache()
 		a.setMenu()

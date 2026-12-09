@@ -67,7 +67,7 @@ func RunManaged(registrations []pluginapi.Registration) error {
 // identifier when the plugin binary has its own name or package metadata.
 func pluginCredentialService() *string {
 	service := ""
-	if !mygo.IsDev() {
+	if !mygo.IsDev() && !localTestBuild() {
 		service = "dev.egoist.cloudmusic"
 	}
 	return &service
@@ -271,7 +271,7 @@ func (a *app) showPluginError(local *localPlugin, err error) {
 	if a.platformID == "" {
 		a.failPluginStartup(local.entry.ID, err)
 	} else if a.pluginsWin != nil {
-		a.pluginsWin.Invalidate()
+		a.refreshPluginManagerView()
 	} else if a.remoteActive() != nil {
 		a.openPluginManager()
 	} else {

@@ -34,17 +34,21 @@ func allowedWrite(guard func() bool) bool { return guard == nil || guard() }
 
 // fetchArtwork sends scoped references to their owner and supports legacy
 // unscoped URLs using the instance captured when the request was made.
-func (h platformHost) fetchArtwork(ctx context.Context, current appplatform.ID, raw string) ([]byte, error) {
+func (h platformHost) fetchArtwork(ctx context.Context, current appplatform.ID, raw string, sides ...int) ([]byte, error) {
+	size := network.ArtworkSize(raw, 600)
+	if len(sides) > 0 && sides[0] > 0 {
+		size = sides[0]
+	}
 	if owner, ref, ok := appplatform.ArtworkOwner(raw); ok {
 		if remote := h.a.remoteActive(); remote != nil && (current == remote.owner && owner == remote.adapter.id) {
-			data, handled, err := remote.adapter.FetchArtwork(ctx, ref, 600)
+			data, handled, err := remote.adapter.FetchArtwork(ctx, ref, size)
 			if handled || err != nil {
 				return data, err
 			}
 			return nil, appplatform.ErrUnavailable
 		}
 		if adapter := h.a.platforms[owner]; adapter != nil {
-			data, handled, err := adapter.FetchArtwork(ctx, ref, 600)
+			data, handled, err := adapter.FetchArtwork(ctx, ref, size)
 			if handled || err != nil {
 				return data, err
 			}
@@ -52,12 +56,12 @@ func (h platformHost) fetchArtwork(ctx context.Context, current appplatform.ID, 
 		return nil, appplatform.ErrUnavailable
 	}
 	if remote := h.a.remoteActive(); remote != nil && current == remote.owner {
-		if data, handled, err := remote.adapter.FetchArtwork(ctx, raw, 600); handled || err != nil {
+		if data, handled, err := remote.adapter.FetchArtwork(ctx, raw, size); handled || err != nil {
 			return data, err
 		}
 	}
 	if adapter := h.a.platforms[current]; adapter != nil {
-		data, handled, err := adapter.FetchArtwork(ctx, raw, 600)
+		data, handled, err := adapter.FetchArtwork(ctx, raw, size)
 		if handled {
 			return data, err
 		}
@@ -98,12 +102,22 @@ func (h platformHost) Toast(msg string) {
 	h.a.redraw()
 }
 
+func (h platformHost) ToastView() string {
+	if h.a.toastView == nil {
+		h.a.toastView = ui.NewSignal(h.a.toast)
+	}
+	return h.a.toastView.Get()
+}
+
 func (h platformHost) TakeToast() string {
 	if !h.canWrite() {
 		return ""
 	}
 	toast := h.a.toast
 	h.a.toast = ""
+	if h.a.toastView != nil {
+		h.a.toastView.Set("")
+	}
 	return toast
 }
 
@@ -146,20 +160,50 @@ func (h platformHost) Artwork(url string, size int) (*ui.Bitmap, bool) {
 	if h.a == nil || h.a.art == nil || url == "" {
 		return nil, true
 	}
-	art := h.cachedArtwork(url, size, false)
+	key, request := h.artworkKeys(url, size)
+	art := h.a.art.GetBitmap(key, request, size)
 	if art == nil {
 		return nil, false
 	}
 	return art.Bitmap(), true
 }
 
+func (h platformHost) ArtworkView(url string, size int) func() *ui.Bitmap {
+	if h.a == nil || h.a.art == nil || url == "" {
+		return func() *ui.Bitmap { return nil }
+	}
+	key, request := h.artworkKeys(url, size)
+	return h.a.art.WatchBitmapVisible(key, request, size, artwork.WindowVisible())
+}
+
+func (h platformHost) ArtworkInView(raw string, size int, anchor ui.Element) func() *ui.Bitmap {
+	if h.a == nil || h.a.art == nil || raw == "" {
+		return func() *ui.Bitmap { return nil }
+	}
+	return h.a.art.WatchThumbnail(anchor, size, func() float32 { return h.a.artworkScale }, func(side int) (string, string) {
+		return h.artworkKeys(raw, side)
+	})
+}
+
+func (h platformHost) TrimArtwork() {
+	if h.a == nil || h.a.art == nil || h.id == "" {
+		return
+	}
+	h.a.art.TrimList(appplatform.ArtworkPrefix(h.id))
+}
+
 func (h platformHost) cachedArtwork(raw string, size int, backdrop bool) *artwork.CachedImage {
-	url := network.SizedArtworkURL(raw, size)
-	key := url
+	key, url := h.artworkKeys(raw, size)
+	return h.a.art.Get(key, url, backdrop, size)
+}
+
+func (h platformHost) artworkKeys(raw string, size int) (key, url string) {
+	url = network.ArtworkRequestURL(raw, size)
+	key = url
 	if _, _, scoped := appplatform.ArtworkOwner(raw); !scoped {
 		key = appplatform.ArtworkURL(h.a.platformID, url)
 	}
-	return h.a.art.Get(key, url, backdrop)
+	return network.ArtworkCacheKey(key, size), url
 }
 
 func (h platformHost) PlaybackLevels() ([appplatform.SpectrumBands]float32, bool) {

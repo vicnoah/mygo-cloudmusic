@@ -3,10 +3,10 @@ package player
 import (
 	"time"
 
-	"github.com/egoist/mygo/audio"
-
 	"github.com/waygu-music-plugin/sdk/pluginapi"
 	"github.com/waygu-music-plugin/sdk/pluginapi/lyrics"
+
+	"waygu-music/internal/playbackaudio"
 )
 
 // These set a player up as it would be after loading, without loading
@@ -37,7 +37,7 @@ func (p *Player) Hold(pos time.Duration) {
 }
 
 // Attach makes out the current track's audio, playing.
-func (p *Player) Attach(out *audio.Player) {
+func (p *Player) Attach(out *playbackaudio.Player) {
 	p.out = out
 	p.playing = true
 }

@@ -12,10 +12,10 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
-	"github.com/egoist/mygo/audio"
-
 	"github.com/waygu-music-plugin/sdk/pluginapi"
 	"github.com/waygu-music-plugin/sdk/pluginapi/lyrics"
+
+	"waygu-music/internal/playbackaudio"
 	"waygu-music/internal/player/dlna"
 	"waygu-music/internal/player/mpv"
 )
@@ -81,7 +81,7 @@ type Player struct {
 
 	track   *pluginapi.Track
 	cover   []byte
-	out     *audio.Player
+	out     *playbackaudio.Player
 	stream  stream
 	info    *pluginapi.Stream // what the current track streams
 	fade    fader
@@ -111,9 +111,10 @@ type Player struct {
 	pending time.Duration
 	// A seek playing fades out, then lands, then fades in: meanwhile the
 	// position is where it goes.
-	seeking bool
-	seekTo  time.Duration
-	seekGen int
+	seeking          bool
+	seekTo           time.Duration
+	positionRevision uint64
+	seekGen          int
 }
 
 func New(post func(func())) *Player {
@@ -123,7 +124,7 @@ func New(post func(func())) *Player {
 	}
 	// Music, mixed far enough ahead to play on while macOS keeps the app
 	// waiting, as it does while its appearance changes.
-	audio.SetLatency(audio.LatencyPlayback)
+	playbackaudio.SetLatency(playbackaudio.LatencyPlayback)
 	// The media keys, and the controls of Control Center.
 	mygo.NowPlaying.OnCommand(func(cmd mygo.MediaCommand, pos time.Duration) {
 		switch cmd {
@@ -722,7 +723,11 @@ const seekGap = 30 * time.Millisecond
 // Seek moves to t. Playing, it pauses and plays again around the jump,
 // which the audio player fades over a few milliseconds, rather than
 // cutting from one sound to the other with a click.
+// PositionRevision advances on seeks, independently of normal playback progress.
+func (p *Player) PositionRevision() uint64 { return p.positionRevision }
+
 func (p *Player) Seek(t time.Duration) {
+	p.positionRevision++
 	if p.IsCasting() {
 		if p.track == nil {
 			return
@@ -763,6 +768,7 @@ func (p *Player) Seek(t time.Duration) {
 				return
 			}
 			p.seeking = false
+			p.positionRevision++
 			out.Seek(t)
 			if p.playing || !p.fade.silent() {
 				out.Play()
@@ -1153,7 +1159,7 @@ func (p *Player) loadTrack(at, skipped int, play bool, from time.Duration, start
 				return
 			}
 			p.stream = s
-			p.out = audio.NewPlayer(s)
+			p.out = playbackaudio.NewPlayer(s)
 			p.fade.attach(audioPlayerOutput{p.out}, fadeLevel)
 			p.applyGain()
 			p.out.OnEnd(func() {

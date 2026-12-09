@@ -22,6 +22,7 @@ import (
 )
 
 type managedPlugin struct {
+	preview          bool
 	id, name, source string
 	installed        pluginregistry.Installed
 	busy             bool
@@ -188,7 +189,9 @@ func (a *app) refreshPluginCatalog() {
 					if pkg.installed.Name == "" && entry.Name != "" {
 						pkg.name = entry.Name
 					}
-					pkg.source = result.source
+					if !pkg.preview {
+						pkg.source = result.source
+					}
 				}
 			}
 			if message == "" {
